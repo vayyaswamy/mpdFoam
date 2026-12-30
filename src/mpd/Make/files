@@ -1,0 +1,4 @@
+mpdPetscSystem.C
+mpdSolver.C
+
+LIB = $(FOAM_USER_LIBBIN)/libmpd

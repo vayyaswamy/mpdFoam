@@ -1,0 +1,8 @@
+#!/bin/sh
+cd "${0%/*}" || exit 1
+[ "$WM_PROJECT_VERSION" = 10 ] || { echo "Source the OpenFOAM-10 environment first"; exit 1; }
+[ -d "$PETSC_DIR" ] || { echo "Set PETSC_DIR, and PETSC_ARCH if PETSc is not installed under a prefix"; exit 1; }
+# MPI headers: from the compiler wrapper, unless MPI_INC is given. PETSc and OpenFOAM must use the same MPI.
+[ -n "$MPI_INC" ] || MPI_INC=$(mpicc -show | tr ' ' '\n' | sed -n 's/^-I//p' | head -1)
+export PETSC_ARCH MPI_INC
+wmake libso src/mpd && wmake applications/mpdFoam

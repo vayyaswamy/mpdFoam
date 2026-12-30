@@ -1,0 +1,7 @@
+lnInclude/
+linux*/
+platforms/
+run/
+__pycache__/
+log.*
+*.dep
