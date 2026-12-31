@@ -8,9 +8,16 @@ xl, xe, lc, xt, rt = .05, .0595, .10, .30, .15      # lip begins, exit plane, en
 eV, kB, mAr, mu0 = 11604.5, 1.380649e-23, 6.6335e-26, 4e-7*np.pi; R = 2*kB/mAr; T0 = eV; Tw = 2500.
 t = np.tan(np.radians(2.5)); W = np.pi/t; H = 'FoamFile { version 2.0; format ascii; class dictionary; object %s; }\n'
 LIMIT = '1500'
-ARGON = ' ionization { potentials (15.755 27.63 40.90); levels (((0 1)(11.577 8)(11.802 4)(13.096 24)(13.319 12)(14.019 48)(14.242 24)(14.509 24)(14.690 12)) ' \
+# ionization potentials and mean energies (eV) and weights of the terms, NIST Atomic Spectra Database. Ar V to Ar IX: terms below 48 eV
+ARGON = ' ionization { potentials (15.760 27.630 40.735 59.58 74.84 91.29 124.41 143.46); levels (((0 1)(11.577 8)(11.802 4)(13.096 24)(13.319 12)(14.019 48)(14.242 24)(14.509 24)(14.690 12)) ' \
     '((0.059 6)(13.476 2)(16.420 20)(16.702 12)(17.177 6)(17.688 28)(18.016 6)(18.300 12)(18.438 10)) ((0.111 29)(1.737 6)(4.124 2)(14.214 6)(17.856 1)(17.964 10)(19.460 14)(20.066 1)(20.222 8)) ' \
-    '((0 4)(3.478 16)(14.671 24)(31.133 24)(35.568 40))); }'
+    '((0 4)(3.478 16)(14.671 24)(31.133 24)(35.568 40)) ' \
+    '((0.171 9)(2.021 5)(4.701 1)(10.428 5)(15.092 15)(17.578 9)(19.120 5)(23.748 3)(24.221 3)(27.020 9)(27.502 5)(27.839 15)(30.417 7)(31.262 3)(32.856 9)(34.532 5)(36.835 9)(37.355 3)(40.278 1)) ' \
+    '((0.182 6)(12.577 12)(16.432 10)(21.053 2)(22.703 6)(27.107 10)(32.260 10)(33.539 4)(36.463 6)(39.271 12)(39.641 20)(40.787 10)(42.440 2)(42.814 14)(46.576 4)(46.696 14)) ' \
+    '((0.000 1)(14.227 9)(21.167 3)(32.825 5)(33.682 9)(39.268 1)(40.191 15)(45.911 5)) ' \
+    '((0.000 2)(17.594 6)(41.249 10)) ' \
+    '((0.000 1)) ' \
+    '); }'
 
 FLUIDS = f'Ri {R/2:.10g}; Re {R/2:.10g}; chargeToMass {1.602177e-19/mAr:.8g}; massRatio {9.10938e-31/mAr:.8g}; twoTemperature true; braginskii true; ionViscosity true; sheathVoltage 1;' + ARGON
 # rows of cells between the cathode and the lip. The real injector is an annulus at the cathode (54 %) and 12 holes at r = 3.8 cm (46 %), here a ring
@@ -89,7 +96,7 @@ def chain(run, tag, k, J, anode, procs):
         if not case(run, f'{tag}_T{T:g}', J=J, extra=FIRST + BASE + 'driftFactor 0; maxIter 500; CFL 5; ', start=prev, Tin=T, Tein=.6, **a): return
         prev = f'{tag}_T{T:g}'
     a.update(Tin=.06, Tein=.6); case(run, f'{tag}_drift', J=J, extra=FIRST + BASE + RAMP('drift', 0, .05), start=prev, **a)
-    if reached(run, f'{tag}_drift') == 1: case(run, f'{tag}_order', J=J, extra='budget true; limiter vanLeer; ' + BASE + RAMP('reconstruction', 0, .1), start=f'{tag}_drift', **a)
+    if reached(run, f'{tag}_drift') == 1: case(run, f'{tag}_order', J=J, extra='budget true; limiter smooth; newtonKrylov true; krylovTolerance 3e-3; krylovIterations 150; maxResidualGrowth 20; patience 40; lineSearch true; ' + BASE + RAMP('reconstruction', 0, .1).replace('maxIter 60', 'maxIter 150'), start=f'{tag}_drift', **a)
 if __name__ == '__main__':
     run = os.path.abspath(sys.argv[1]); os.makedirs(run, exist_ok=True); v = sys.argv[2:] + ['8', 'lip', '1', '1'][len(sys.argv) - 2:]
     chain(run, f'{v[1]}_{v[0]}kA_n{v[2]}', int(v[2]), float(v[0])*1e3, v[1], int(v[3])); print('BENCHMARK_DONE')

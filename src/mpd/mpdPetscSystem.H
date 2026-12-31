@@ -42,6 +42,7 @@ SourceFiles
 #include "labelList.H"
 #include "word.H"
 #include <string>
+#include <functional>
 
 typedef struct _p_Mat* mpdPetscMat;
 typedef struct _p_Vec* mpdPetscVec;
@@ -179,6 +180,19 @@ public:
         //- Solve operator x = b; x is the initial guess (GMRES) and the
         //  result.  Returns true if converged.
         bool solve(const scalarField& b, scalarField& x);
+
+        //- Solve J x = b from x = 0 with GMRES, where J is given by its
+        //  product with a vector (local parts) and the assembled matrix is
+        //  the preconditioner.  Returns true if the residual fell, also
+        //  when relTol was not reached in maxIter iterations.
+        bool solveMatrixFree
+        (
+            const std::function<void(const scalar*, scalar*)>& product,
+            const scalarField& b,
+            scalarField& x,
+            const scalar relTol,
+            const label maxIter
+        );
 
         label nIterations() const { return nIterations_; }
         scalar initialResidual() const { return initialResidual_; }

@@ -33,7 +33,9 @@ SLANT = 0.
 # no drift at all, and further effects
 def more(a):
     tag, r, n, lim, what, x = a; d, l = case(f'two_{what}_{tag}_{n}_{lim}', (0., 1.), r, n, n, two(2, lim) + 'numericSource true;\n' + x); return vec(l, 'ERROR_L2'), info(l)
-for what, x in (('nodrift', 'driftFactor 0;\n'), ('reversed_field', 'mmsField -1;\n'), ('viscosity', 'ionViscosity true; mu 0.05;\n'), ('viscosity_Braginskii', 'ionViscosity true; braginskii true; massRatio 0.01;\n')):
+for what, x in (('nodrift', 'driftFactor 0;\n'), ('reversed_field', 'mmsField -1;\n'), ('viscosity', 'ionViscosity true; mu 0.05;\n'), ('waves', 'anomalousResistivity { threshold 0.2; width 0.2; }\n'), ('waves_threshold', 'anomalousResistivity { threshold 1.5; width 2.5; }\n'), ('transverse', 'transverseResistivity 1;\n'), ('Coulomb_logarithm', 'Teta 1; coulombLogarithm { reference 3; perCC 1e17; eV 1; }\n'), ('viscosity_Braginskii', 'ionViscosity true; braginskii true; massRatio 0.01;\n')):
     for tag, r in (('annulus', (0.5, 1.5)), ('axis', (0., 1.))):
         Q = [(tag, r, n, 'none', what, x) for n in (16, 32, 64)]; e = list(ThreadPoolExecutor(3).map(more, Q)); table(f'[T7] {what}, two-fluid manufactured solution, {tag}, e/m = 2', [16, 32, 64], [q[0] for q in e], [q[1] for q in e], N6)
+Q = [(tag, r, 32, 'firstOrder', 'both', 'Teta 1; coulombLogarithm { reference 3; perCC 1e17; eV 1; } transverseResistivity 1; anomalousResistivity { threshold 1.5; width 2.5; }\n') for tag, r in (('annulus', (0.5, 1.5)), ('axis', (0., 1.)))]
+for q, (e, i) in zip(Q, ThreadPoolExecutor(2).map(more, Q)): print('[T8] exact matrix, waves and Coulomb logarithm,', q[0], i)
 print('TWO_DONE')

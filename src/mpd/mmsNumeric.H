@@ -21,27 +21,28 @@ inline void mmsNumericSource(const Gas& m, double x0, double r0, double S[NV])
     auto visc = [&](double x, double r, double T[2][2])       // returns the stress along theta
     {
         const P q = at(x, r); double G[2][2], v0, v1, Pt; for (int i = 0; i < 2; i++) { G[i][0] = diff6([&](double a) { return at(x + a, r).W[1+i]; }, h); G[i][1] = diff6([&](double a) { return at(x, r + a).W[1+i]; }, h); }
-        viscosity(m, q.e.lne, q.W[LTI], q.W[LTE], r*q.W[IB], resistivity(m, q.W[LTE], q.e.zeff), q.e.fKi, q.e.fY, v0, v1); stress(G, q.W[2]/r, v0, v1, T, Pt); return Pt;
+        viscosity(m, q.e.lne, q.W[LTI], q.W[LTE], r*q.W[IB], resistivity(m, q.W[LTE], q.e.zeff, q.e.lne), q.e.fKi, q.e.fY, v0, v1); stress(G, q.W[2]/r, v0, v1, T, Pt); return Pt;
     };
     auto flux = [&](double x, double r, int d, int row)         // d: 0 axial, 1 radial
     {
-        const P p = at(x, r); const G g = gradAt(x, r); const double* W = p.W; const double u = W[1+d], B = r*W[IB], eta = resistivity(m, W[LTE], p.e.zeff);
+        const P p = at(x, r); const G g = gradAt(x, r); const double* W = p.W; const double u = W[1+d], B = r*W[IB], eta = resistivity(m, W[LTE], p.e.zeff, p.e.lne);
+        const double etaJ = withWaves(m, eta, p.e.lne, W[LTI], W[LTE], B, (g.psi[0]*g.psi[0] + g.psi[1]*g.psi[1])/(m.mu0*m.mu0*r*r));
         const double along[2] = {g.psi[1], -g.psi[0]}, alongPe[2] = {g.pe[1], -g.pe[0]}, w = -m.hall*along[d]/(m.mu0*r*p.ne*m.qm); double ki, ke; conductivity(m, p.e.lne, W[LTI], W[LTE], B, eta, p.e.fKi, p.e.fY, ki, ke);
         if (row == 0) return p.rho*u;
         double T[2][2] = {{0, 0}, {0, 0}}; if (m.viscous && row > 0 && row < 4) visc(x, r, T);
         if (row < 3) return p.rho*u*W[row] + (row == 1 + d ? p.pi + p.pe + B*B/(2*m.mu0) : 0) + T[row-1][d];
         if (row == 3) return u*(p.pi*m.g/(m.g - 1) + 0.5*p.rho*(W[1]*W[1] + W[2]*W[2])) - ki*g.Ti[d] + W[1]*T[0][d] + W[2]*T[1][d];
-        if (row == IB) return u*W[IB] + w*W[IB] - eta*g.psi[d]/(m.mu0*r*r) - m.hall*m.hallPe*alongPe[d]/(p.ne*m.qm*r);
+        if (row == IB) return u*W[IB] + w*W[IB] - etaJ*g.psi[d]/(m.mu0*r*r) - m.hall*m.hallPe*alongPe[d]/(p.ne*m.qm*r);
         return p.rho*p.e.s*u + p.ne*(W[LTE]/(m.g - 1) - p.e.lne)*w;
     };
-    const P p = at(x0, r0); const G g = gradAt(x0, r0); const double B = r0*p.W[IB], eta = resistivity(m, p.W[LTE], p.e.zeff), Qei = exchangeHeat(m, p.W, eta);
+    const P p = at(x0, r0); const G g = gradAt(x0, r0); const double B = r0*p.W[IB], eta = resistivity(m, p.W[LTE], p.e.zeff, p.e.lne), Qei = exchangeHeat(m, p.W, eta);
     for (int i = 0; i < NV; i++) S[i] = diff6([&](double a) { return flux(x0 + a, r0, 0, i); }, h) + diff6([&](double a) { return (r0 + a)*flux(x0, r0 + a, 1, i); }, h)/r0;
     S[2] -= (p.pi + p.pe - B*B/(2*m.mu0))/r0; if (m.viscous) { double T[2][2]; S[2] -= visc(x0, r0, T)/r0; }
     for (int d = 0; d < 2; d++) S[3] -= p.W[1+d]*(-p.psi*g.psi[d]/(m.mu0*r0*r0) - g.pe[d]);
     S[3] -= Qei;
-    auto qe = [&](double x, double r, int d) { const P q = at(x, r); double ki, ke; conductivity(m, q.e.lne, q.W[LTI], q.W[LTE], r*q.W[IB], resistivity(m, q.W[LTE], q.e.zeff), q.e.fKi, q.e.fY, ki, ke); return -ke*gradAt(x, r).Te[d]; };
+    auto qe = [&](double x, double r, int d) { const P q = at(x, r); double ki, ke; conductivity(m, q.e.lne, q.W[LTI], q.W[LTE], r*q.W[IB], resistivity(m, q.W[LTE], q.e.zeff, q.e.lne), q.e.fKi, q.e.fY, ki, ke); return -ke*gradAt(x, r).Te[d]; };
     const double divq = diff6([&](double a) { return qe(x0 + a, r0, 0); }, h) + diff6([&](double a) { return (r0 + a)*qe(x0, r0 + a, 1); }, h)/r0, j2 = (g.psi[0]*g.psi[0] + g.psi[1]*g.psi[1])/(m.mu0*m.mu0*r0*r0);
-    S[LTE] -= (eta*j2 - Qei - divq)/(m.Re*std::exp(p.W[LTE]));
+    S[LTE] -= (withWaves(m, eta, p.e.lne, p.W[LTI], p.W[LTE], B, j2)*j2 - Qei - divq)/(m.Re*std::exp(p.W[LTE]));
 }
 }
 #endif

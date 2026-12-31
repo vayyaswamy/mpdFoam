@@ -48,7 +48,7 @@ typedef Dual<2*NV+2> D2;
 
 struct Face { label P, N, bc; double nx, nr, S, x, r, w; label f = -1; label a = -1, b = -1; double len = 0, rm = 1; };   // f: mesh face, a to b: corners along tau
 // Corner of the cells in the x-r plane: weights of the cells around it, or a given psi (fixed), or the exact solution
-struct Corner { double x, r; bool fixed, exact; double psi; std::vector<label> c; std::vector<double> w; };
+struct Corner { double x, r; bool fixed, exact; double psi; std::vector<label> c; std::vector<double> w, wp; };      // cells c and their weights: w for scalars, wp for psi = sum wp b
 enum { WALL, FIXED, MASSFLOW, OUTLET, EXACT };
 struct Bc { word name; double sum[NV+1]; int type; bool noSlip; bool sheath; bool ionLoss; bool psiFixed; double psi; bool TFixed; double T; double Te; double G; double pOut; State W; };
 
@@ -92,6 +92,17 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
     const bool hall = dict.lookupOrDefault<Switch>("electronDrift", false);
     m.viscous = dict.lookupOrDefault<Switch>("ionViscosity", false); m.mu = dict.lookupOrDefault<scalar>("mu", 0);
     if (m.viscous && (!m.ionE || (m.mu <= 0 && !m.braginskii))) FatalErrorInFunction << "ionViscosity needs energy separate, and braginskii or mu" << exit(FatalError);
+    if (dict.found("coulombLogarithm")) { const dictionary& d = dict.subDict("coulombLogarithm"); m.lnL0 = d.lookupOrDefault<scalar>("reference", 7); m.lnCC = std::log(d.lookupOrDefault<scalar>("perCC", max(m.qm, SMALL)/1.602176634e-19*1e-6)); m.lnEV = std::log(d.lookupOrDefault<scalar>("eV", 11604.518)); if (m.lnL0 <= 0 || m.qm <= 0 || m.Teta <= 0) FatalErrorInFunction << "coulombLogarithm needs reference, chargeToMass and Teta > 0, in SI units" << exit(FatalError); }
+    m.hallB = dict.lookupOrDefault<scalar>("hallForce", 1);      // factor on j x B/(e ne) in the field equation alone. driftFactor also acts on the electron pressure and on the heat that the current carries
+    m.above = dict.lookupOrDefault<scalar>("attractingSheath", 0); if (m.above > 1) FatalErrorInFunction << "attractingSheath is at most 1" << exit(FatalError);
+    m.held = dict.lookupOrDefault<scalar>("heldResistivity", 0); if (m.held < 0 || m.held > 1 || (m.held > 0 && m.Teta <= 0)) FatalErrorInFunction << "heldResistivity is a factor from 0 to 1 and needs a resistivity that depends on temperature" << exit(FatalError);
+    m.Theld = m.Teta > 0 ? dict.lookupOrDefault<scalar>("heldTemperature", m.Teta) : 1;
+    m.trF = dict.lookupOrDefault<scalar>("transverseResistivity", 0); if (m.trF < 0 || m.trF > 1 || (m.trF > 0 && (m.qm <= 0 || !m.fluidE))) FatalErrorInFunction << "transverseResistivity is a factor from 0 to 1 and needs chargeToMass and energy other than total" << exit(FatalError);
+    if (dict.found("anomalousResistivity"))
+    {
+        const dictionary& d = dict.subDict("anomalousResistivity"); m.anU = d.lookupOrDefault<scalar>("threshold", 1.5); m.anW = d.lookupOrDefault<scalar>("width", 0.3); m.anH = d.lookupOrDefault<scalar>("maxHall", 11); m.anF = d.lookupOrDefault<scalar>("factor", 1);
+        if (m.qm <= 0 || !m.fluidE || m.anW <= 0 || m.anU <= 0.5*m.anW) FatalErrorInFunction << "anomalousResistivity needs chargeToMass, energy other than total, and threshold > width/2 > 0" << exit(FatalError);
+    }
     Ionization ionization;
     if (dict.found("ionization"))
     {
@@ -114,11 +125,11 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
     const bool residualOnly = dict.lookupOrDefault<Switch>("residualOnly", false);
     const bool kineticEnergy = m.ionE && dict.lookupOrDefault<Switch>("consistentKineticEnergy", true);
     const bool heatRow = m.ionE && dict.lookupOrDefault<Switch>("ionHeatRow", true);      // solve the energy row minus the kinetic energy of the mass and momentum rows. Same steady state, but a step cannot turn an error of the velocity into ion heat
-    const bool numericSource = m.ion || dict.lookupOrDefault<Switch>("numericSource", dict.found("mmsField")); if (numericSource && !m.ionE) FatalErrorInFunction << "numericSource needs energy separate" << exit(FatalError);
+    const bool numericSource = m.ion || dict.lookupOrDefault<Switch>("numericSource", dict.found("mmsField") || m.anU > 0 || m.lnL0 > 0 || m.trF > 0 || m.held > 0); if (numericSource && !m.ionE) FatalErrorInFunction << "numericSource needs energy separate" << exit(FatalError);
     double sheathV = dict.lookupOrDefault<scalar>("sheathVoltage", 0);     // factor on the sheath voltage in the field equation, 0: the plasma at a conducting wall is an equipotential
     double order = dict.lookupOrDefault<scalar>("reconstruction", 1);     // factor on the reconstruction, 0: first-order fluxes
-    const word limiter = dict.lookupOrDefault<word>("limiter", "none");   // none | vanLeer | firstOrder
-    const double dt = dict.lookupOrDefault<scalar>("deltaT", 0);          // 0: steady
+    const word limiter = dict.lookupOrDefault<word>("limiter", "none");   // none | vanLeer | smooth | firstOrder
+    double dt = dict.lookupOrDefault<scalar>("deltaT", 0), dtOld = 0;          // 0: steady
     const label nSteps = dt > 0 ? dict.lookup<label>("nSteps") : 1;
     const label maxIter = dict.lookupOrDefault<label>("maxIter", 200);
     const double tol = dict.lookupOrDefault<scalar>("tolerance", 1e-10);
@@ -278,29 +289,47 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
             if (n != 2) FatalErrorInFunction << "a cell touches the axis in one point only" << exit(FatalError);
             if (corners[axisCorner[c][0]].x > corners[axisCorner[c][1]].x) std::swap(axisCorner[c][0], axisCorner[c][1]);
         }
-        // cells around each corner, and values given by the patches: rows (point, cell, x, r) and (point, -1 fixed or -2 exact, psi, 0)
+        // cells around each corner, and values given by the patches: rows (point, cell, x, r, 0, 0, 0), (point, -1 fixed or -2 exact, psi, 0, 0, 0, 0),
+        // and for the cells next to those around the corner (point, cell, x, r, 1, offset from the cell at the corner), used at boundaries
         labelList global(mesh.nPoints()); forAll(global, i) global[i] = i;
         if (Pstream::parRun()) global = labelIOList(IOobject("pointProcAddressing", mesh.facesInstance(), polyMesh::meshSubDir, mesh, IOobject::MUST_READ, IOobject::NO_WRITE));
         DynamicList<scalar> mine, toAll; boolList shared(mesh.nPoints(), false);
         forAll(mesh.boundaryMesh(), pi) if (isA<processorPolyPatch>(mesh.boundaryMesh()[pi])) for (label p : mesh.boundaryMesh()[pi].meshPoints()) shared[p] = true;
         // a shared point can also touch this process at a point without processor face, so all boundary points are sent
         if (Pstream::parRun()) forAll(mesh.boundaryMesh(), pi) if (!isA<wedgePolyPatch>(mesh.boundaryMesh()[pi])) for (label p : mesh.boundaryMesh()[pi].meshPoints()) shared[p] = true;
-        auto row = [&](label p, double a, double b, double c) { const scalar v[4] = {scalar(global[p]), a, b, c}; for (scalar q : v) { mine.append(q); if (shared[p]) toAll.append(q); } };
-        forAll(point, i) for (label c : mesh.pointCells()[point[i]]) row(point[i], gid[c], xc[c], rc[c]);
+        auto row = [&](label p, double a, double b, double c, double next = 0, double ox = 0, double or_ = 0) { const scalar v[7] = {scalar(global[p]), a, b, c, next, ox, or_}; for (scalar q : v) { mine.append(q); if (shared[p]) toAll.append(q); } };
+        std::vector<std::vector<label>> beside(nC); for (const Face& f : fs) if (f.N >= 0) { beside[f.P].push_back(f.N); if (f.N < nC) beside[f.N].push_back(f.P); }
+        forAll(point, i) for (label c : mesh.pointCells()[point[i]])
+        {
+            row(point[i], gid[c], xc[c], rc[c]);
+            for (label q : beside[c]) row(point[i], gid[q], xc[q], rc[q], 1, xc[q] - xc[c], rc[q] - rc[c]);
+        }
         for (const Face& f : fs) if (f.N < 0) for (label k : {f.a, f.b})
         {
             const Bc& b = bcs[f.bc]; if (b.type == EXACT) row(point[k], -2, 0, 0); else if (b.psiFixed) row(point[k], -1, b.psi, 0);
         }
         List<scalarList> all(Pstream::nProcs()); all[Pstream::myProcNo()] = toAll; Pstream::gatherList(all); Pstream::scatterList(all); all[Pstream::myProcNo()] = mine;
         std::map<label, label> byGlobal; forAll(point, i) byGlobal[global[point[i]]] = i;
-        std::vector<std::map<label, std::array<double, 2>>> around(corners.size());     // ordered, so that every process gets the same weights
-        forAll(all, q) for (label i = 0; i < all[q].size(); i += 4)
+        std::vector<std::map<label, std::array<double, 2>>> around(corners.size()); struct Next { label c; double x, r, ox, or_; }; std::vector<std::vector<Next>> next(corners.size());     // ordered, so that every process gets the same weights
+        forAll(all, q) for (label i = 0; i < all[q].size(); i += 7)
         {
             const auto it = byGlobal.find(label(all[q][i] + 0.5)); if (it == byGlobal.end()) continue;
             Corner& k = corners[it->second]; const double a = all[q][i+1], b = all[q][i+2];
-            if (a > -0.5) around[it->second][label(a + 0.5)] = {{b, all[q][i+3]}};
+            if (all[q][i+4] > 0.5) next[it->second].push_back({label(a + 0.5), b, all[q][i+3], all[q][i+5], all[q][i+6]});
+            else if (a > -0.5) around[it->second][label(a + 0.5)] = {{b, all[q][i+3]}};
             else if (a < -1.5) k.exact = true;
             else { if (!k.fixed || mag(b) > mag(k.psi)) k.psi = b; k.fixed = true; }
+        }
+        // At a boundary the cells around a corner lie in one row, and the mean over them is the value half a cell away from it. The current
+        // along the wall, d psi/dn, would then have an error that does not vanish with the mesh. The next row makes the corner value linear.
+        for (size_t i = 0; i < corners.size(); i++) if (!corners[i].exact && corners[i].r > eps)
+        {
+            double mx = 0, mr = 0, xx = 0, xr = 0, rr = 0; const double n = around[i].size(); for (const auto& e : around[i]) { mx += e.second[0]/n; mr += e.second[1]/n; }
+            for (const auto& e : around[i]) { const double dx = e.second[0] - mx, dr = e.second[1] - mr; xx += dx*dx; xr += dx*dr; rr += dr*dr; }
+            const double tr = xx + rr; if (xx*rr - xr*xr > 1e-8*tr*tr) continue;
+            std::map<label, std::array<double, 2>> add;
+            for (const Next& q : next[i]) if (xx*q.ox*q.ox + 2*xr*q.ox*q.or_ + rr*q.or_*q.or_ <= 0.25*tr*(q.ox*q.ox + q.or_*q.or_)) add[q.c] = {{q.x, q.r}};       // away from the row
+            for (const auto& e : add) around[i].insert(e);
         }
         // cells of other processes that are not ghosts
         { labelList n(Pstream::nProcs(), 0); n[Pstream::myProcNo()] = nC; Pstream::listCombineGather(n, plusEqOp<label>()); Pstream::listCombineScatter(n); forAll(n, q) starts.push_back(starts.back() + n[q]); }
@@ -327,17 +356,24 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
             }
         }
         // weights that reproduce linear functions, constant in a direction without cells
-        for (size_t i = 0; i < corners.size(); i++)
+        auto weights = [&](const std::vector<std::array<double, 2>>& d)     // d: offsets of the cells from the corner
         {
-            Corner& k = corners[i]; double sx = 0, sr = 0, xx = 0, xr = 0, rr = 0, sum = 0;
-            for (const auto& e : around[i]) { const double dx = e.second[0] - k.x, dr = e.second[1] - k.r; sx += dx; sr += dr; }
-            const double n = around[i].size(), mx = sx/n, mr = sr/n;
-            for (const auto& e : around[i]) { const double dx = e.second[0] - k.x - mx, dr = e.second[1] - k.r - mr; xx += dx*dx; xr += dx*dr; rr += dr*dr; }
+            double sx = 0, sr = 0, xx = 0, xr = 0, rr = 0, sum = 0; for (const auto& e : d) { sx += e[0]; sr += e[1]; }
+            const double n = d.size(), mx = sx/n, mr = sr/n; for (const auto& e : d) { const double dx = e[0] - mx, dr = e[1] - mr; xx += dx*dx; xr += dx*dr; rr += dr*dr; }
             const double tr = xx + rr, det = xx*rr - xr*xr; double lx = 0, lr = 0;       // mean value minus gradient times mean offset
             if (det > 1e-8*tr*tr) { lx = -(rr*mx - xr*mr)/det; lr = -(xx*mr - xr*mx)/det; }
             else if (tr > 0) { lx = -(xx*mx + xr*mr)/(tr*tr); lr = -(xr*mx + rr*mr)/(tr*tr); }
-            for (const auto& e : around[i]) { const double w = 1/n + lx*(e.second[0] - k.x - mx) + lr*(e.second[1] - k.r - mr); k.c.push_back(local[e.first]); k.w.push_back(w); sum += w; }
+            std::vector<double> w; for (const auto& e : d) { w.push_back(1/n + lx*(e[0] - mx) + lr*(e[1] - mr)); sum += w.back(); }
             if (mag(sum - 1) > 1e-10) FatalErrorInFunction << "corner weights" << exit(FatalError);
+            return w;
+        };
+        for (size_t i = 0; i < corners.size(); i++)
+        {
+            // psi in x and r^2, in which it is linear for a uniform current density and constant without current. It is zero on the axis
+            Corner& k = corners[i]; std::vector<std::array<double, 2>> d, dp; const double r0 = max(k.r, SMALL);
+            for (const auto& e : around[i]) { const double x = e.second[0] - k.x, r = e.second[1]; k.c.push_back(local[e.first]); d.push_back({{x, r - k.r}}); dp.push_back({{x, planar ? r - k.r : 0.5*(r*r - k.r*k.r)/r0}}); }
+            k.w = weights(d); const bool onAxis = !planar && k.r <= eps; k.wp = onAxis ? k.w : weights(dp); label n = 0;
+            for (const auto& e : around[i]) k.wp[n++] *= onAxis ? 0 : planar ? 1 : sqr(e.second[1]);
         }
     }
     const label nB = gid.size();        // local cells, ghosts, and cells reached through corners
@@ -411,7 +447,24 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
     const double t0 = L0/u0;
     // Optional budget of the electrons and of b in each cell, as rates of ln Te and b: transport of entropy by the ions and by the drift,
     // resistive heat, conduction, exchange, then b carried by the ions, by the drift, by the electron pressure, by resistivity
-    const bool budget = dict.lookupOrDefault<Switch>("budget", false); std::vector<std::array<double, 9>> bud(budget ? nA : 0); std::vector<std::array<double, 4>> ibud(budget ? nA : 0);     // ibud: ion heat, by flow, by compression and friction, by conduction, from electrons
+    // where the field energy lost in the upwinding of the ion flux goes. It scales with the fast speed, so it is large in thin gas
+    const bool lossToIons = dict.lookupOrDefault<Switch>("upwindHeatToIons", false);
+    /* The drift moves psi like the Burgers equation: with G = 1/(rhoE r^2), b w is -(1/(mu0 qm r)) G d(psi^2/2)/d tau, which differs from
+       (psi^2/2) dG/d tau by the derivative of G psi^2/2 along the face. That derivative adds up to zero around a cell, and the change of G does too, so
+       with (psiP^2 + psiP psiN + psiN^2)/6 for psi^2/2 (the entropy conservative flux of Tadmor) the drift takes no power from the field, whatever the density does.
+       Where the field steepens into a sheet thinner than a cell, the upwinding removes power that does not depend on the resistivity
+       (Vigano, Pons and Miralles 2012, sect. 5.3). driftHeat gives it to the electrons, as the resistance in the sheet would. */
+    const bool freeDrift = dict.lookupOrDefault<Switch>("conservativeDrift", true), driftHeat = dict.lookupOrDefault<Switch>("driftHeat", true);
+    /* The resistivity already smooths what the cells resolve, so the upwinding is multiplied by coth(Pe/2) - 2/Pe (Il'in 1969; Scharfetter and Gummel 1969),
+       with the cell Peclet number Pe = speed dn mu0/eta: Pe/6 in resolved cells and 1 in a sheet thinner than a cell. It is smooth where the speed changes sign. */
+    const bool fitted = dict.lookupOrDefault<Switch>("driftFitting", true);
+    auto needed = [fitted](double Pe) { return !fitted ? 1.0 : Pe < 1e-2 ? Pe/6 : Pe > 100 ? 1 - 2/Pe : 1/std::tanh(0.5*Pe) - 2/Pe; };
+    // Power that each term of the field equation takes from the field: its row times psi/mu0, summed over the cells. With the power that enters
+    // through the boundary, the last entry, the sum is zero in a steady state, so the voltage is split without any error of integration.
+    enum { P_FLOW, P_UPWIND, P_DRIFT, P_SHEET, P_PE, P_RESISTIVE, P_BOUNDARY, P_SHEATH, P_IN, NP }; std::array<double, NP> power; power.fill(0);
+    const label nShow = dict.lookupOrDefault<label>("powerFaces", 0); std::vector<std::array<double, 12>> shown;      // faces with the largest power of the drift, for the final report
+    auto take = [&](int k, label c, double F4S) { if (c < nC) power[k] += F4S*W[c][IB]*sqr(R1(rc[c]))/m.mu0; };
+    const bool budget = dict.lookupOrDefault<Switch>("budget", false); std::vector<std::array<double, 11>> bud(budget ? nA : 0); std::vector<std::array<double, 4>> ibud(budget ? nA : 0);     // ibud: ion heat, by flow, by compression and friction, by conduction, from electrons
 
     // residual (integrated over cells) and, if jac, the matrix
     auto assemble = [&](bool jac)
@@ -421,6 +474,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
         for (auto& q : bud) q.fill(0);
         for (auto& q : ibud) q.fill(0);
         for (Bc& b : bcs) for (double& q : b.sum) q = 0;
+        power.fill(0); shown.clear();
         for (const Face& f : fs) if (f.N >= 0)
         {
             const double dx = xc[f.N]-xc[f.P], dr = rc[f.N]-rc[f.P], w = 1/(dx*dx + dr*dr);
@@ -432,6 +486,21 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
             grad[c][2*k] = G[c][0]*a + G[c][1]*b; grad[c][2*k+1] = G[c][1]*a + G[c][2]*b;
         }
         swap(grad);
+        const bool smooth = limiter == "smooth";
+        // van Leer's mean 2 D U/(D + U), 0 for slopes of opposite sign. Where one slope is less than limiterWidth times the other it falls to 0 with
+        // a continuous derivative, elsewhere it is unchanged
+        const double soft = dict.lookupOrDefault<scalar>("limiterWidth", 0.1);
+        auto meanSlope = [soft](double D, double U)
+        {
+            if (!(D*U > 0)) return 0.0;
+            const double z = min(D/U, U/D)/soft; return 2*D*U/(D + U)*(z < 1 ? z*(2 - z) : 1.0);
+        };
+        // minmod, D for U > D and else U, as a factor of D between 0 and 1 with both corners rounded: its slope rises over w, stays, and falls over w
+        auto minSlope = [soft](double D, double U)
+        {
+            const double w = 2*soft; if (!(D*U > 0)) return 0.0; if (mag(U) >= mag(D)) return D; const double q = U/D, s = 1/(1 - w);
+            return D*(q < w ? s*q*q/(2*w) : q < 1 - w ? s*(q - 0.5*w) : 1 - s*sqr(1 - q)/(2*w));
+        };
         auto recon = [&](label c, label o, const Face& f, int k)
         {
             const double ex_ = f.x - xc[c], er = f.r - rc[c], gx = grad[c][2*k], gr = grad[c][2*k+1];
@@ -442,6 +511,9 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
             const double part = std::sqrt((ex_*ex_ + er*er)/(dx*dx + dr*dr));
             // Velocity: never beyond the middle of the two cells, or the friction in kineticFlux changes sign and takes heat from the ions
             // where the flow accelerates. That is the minmod limiter.
+            // limiter smooth: the same bounds with rounded corners.
+            if (smooth && kineticEnergy && (k == 1 || k == 2)) return D*U > 0 ? order*min(part, 0.5)*minSlope(D, U) : 0.0;
+            if (smooth) return order*part*meanSlope(D, U);
             if (kineticEnergy && (k == 1 || k == 2)) return D*U > 0 ? order*min(part, 0.5)*(mag(D) < mag(U) ? D : U) : 0.0;
             return D*U > 0 ? order*part*2*D*U/(D + U) : 0.0;
         };
@@ -455,6 +527,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
             double gx, gs; gradPsi(c, gx, gs); auto sq = [&](double r) { return planar ? r : 0.5*r*r; }; if (!planar) gs /= rc[c];
             const double ex_ = f.x - xc[c], es = sq(f.r) - sq(rc[c]); if (limiter == "none" || o < 0) return order*(gx*ex_ + gs*es);
             const double dx = xc[o]-xc[c], dS = sq(rc[o]) - sq(rc[c]), D = W[o][IB]*sqr(R1(rc[o])) - W[c][IB]*sqr(R1(rc[c])), U = 2*(gx*dx + gs*dS) - D, q = planar ? 1 : 1/f.r;
+            if (smooth) return order*std::sqrt((ex_*ex_ + es*es*q*q)/(dx*dx + dS*dS*q*q))*meanSlope(D, U);
             return D*U > 0 ? order*std::sqrt((ex_*ex_ + es*es*q*q)/(dx*dx + dS*dS*q*q))*2*D*U/(D + U) : 0.0;
         };
         auto putG = [&](label row, label col, const double* v)       // col: global cell number
@@ -472,26 +545,28 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
             A.add(NV, r, NV, c, s);
         };
         auto put = [&](label row, label col, const double* v) { putG(row, gid[col], v); };
-        // psi and pe at the corners, and their differences per length from corner a to corner b
-        std::vector<std::array<double, 3>> at(corners.size());       // third: 1/rho
+        // psi, ln rhoE, 1/rhoE and Te at the corners
+        std::vector<std::array<double, 4>> at(corners.size());
         for (size_t i = 0; i < corners.size(); i++)
         {
-            const Corner& k = corners[i]; const double r2 = planar ? 1 : k.r*k.r; double b = 0, pe = 0, v = 0;
-            if (k.exact) { const State E = ex(k.x, k.r); const double l = lneOf(E); at[i] = {{E[IB]*r2, m.Re*std::exp(l + E[LTE]), std::exp(-l)}}; continue; }
-            for (size_t j = 0; j < k.c.size(); j++) { const State& q = W[k.c[j]]; b += k.w[j]*q[IB]; const double l = lneOf(q); pe += k.w[j]*m.Re*std::exp(l + q[LTE]); v += k.w[j]*std::exp(-l); }
-            at[i] = {{k.fixed ? load*k.psi : b*r2, pe, v}};
+            const Corner& k = corners[i]; const double r2 = planar ? 1 : k.r*k.r; double psi = 0, ln = 0, v = 0, Te = 0;
+            if (k.exact) { const State E = ex(k.x, k.r); const double l = lneOf(E); at[i] = {{E[IB]*r2, l, std::exp(-l), std::exp(E[LTE])}}; continue; }
+            for (size_t j = 0; j < k.c.size(); j++) { const State& q = W[k.c[j]]; psi += k.wp[j]*q[IB]; const double l = lneOf(q); ln += k.w[j]*l; v += k.w[j]*std::exp(-l); Te += k.w[j]*std::exp(q[LTE]); }
+            at[i] = {{k.fixed ? load*k.psi : psi, ln, v, Te}};
         }
-        // derivatives of a row with respect to the cells around the corners: fPsi, fPe are its sensitivities to the two differences
-        auto chain = [&](label row, double sign, label a, label b, double len, const double* fPsi, const double* fPe)
+        // (d pe/d tau)/rhoE from corner a to corner b with the temperature T of the face, see driftFlux
+        auto peSlope = [&](label a, label b, double len, double T) { return m.Re*(T*(at[b][1] - at[a][1]) + at[b][3] - at[a][3])/len; };
+        // derivatives of a row with respect to the cells around the corners: fPsi, fPe are its sensitivities to the slopes of psi and pe, T as above
+        auto chain = [&](label row, double sign, label a, label b, double len, const double* fPsi, const double* fPe, double T)
         {
             if (row >= nC) return;
             for (label side = 0; side < 2; side++)
             {
-                const Corner& k = corners[side ? b : a]; if (k.exact) continue; const double z = sign*(side ? 1 : -1)/len, r2 = k.fixed ? 0 : planar ? 1 : k.r*k.r;
+                const Corner& k = corners[side ? b : a]; if (k.exact) continue; const double z = sign*(side ? 1 : -1)/len;
                 for (size_t j = 0; j < k.c.size(); j++)
                 {
-                    const State& q = W[k.c[j]]; const Dual<2> l = lnElectrons(m, Dual<2>::var(q[LR], 0), Dual<2>::var(q[LTE], 1)); const double y = z*k.w[j]*m.Re*std::exp(l.v + q[LTE]), x = z*k.w[j]*r2; double v[NV*NV] = {0};
-                    for (int i = 0; i < NV; i++) { v[i*NV+IB] = x*fPsi[i]; v[i*NV+LR] = y*fPe[i]*l.d[0]; v[i*NV+LTE] = y*fPe[i]*(1 + l.d[1]); }
+                    const State& q = W[k.c[j]]; const Dual<2> l = lnElectrons(m, Dual<2>::var(q[LR], 0), Dual<2>::var(q[LTE], 1)); const double y = z*k.w[j]*m.Re, x = k.fixed ? 0 : z*k.wp[j]; double v[NV*NV] = {0};
+                    for (int i = 0; i < NV; i++) { v[i*NV+IB] = x*fPsi[i]; v[i*NV+LR] = y*fPe[i]*T*l.d[0]; v[i*NV+LTE] = y*fPe[i]*(T*l.d[1] + std::exp(q[LTE])); }
                     putG(row, gid[k.c[j]], v);
                 }
             }
@@ -511,8 +586,8 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
                 std::map<label, std::array<double, NV>> dV; for (int k = 0; k < NV; k++) dV[gid[f.P]][k] = V.d[k];
                 for (label side = 0; side < 2; side++)
                 {
-                    const Corner& k = corners[side ? f.b : f.a]; if (k.exact || k.fixed) continue; const double z = (side ? 1 : -1)/f.len*(planar ? 1 : k.r*k.r)*V.d[NV];
-                    for (size_t j = 0; j < k.c.size(); j++) { auto e = dV.insert({gid[k.c[j]], std::array<double, NV>{}}); e.first->second[IB] += z*k.w[j]; }
+                    const Corner& k = corners[side ? f.b : f.a]; if (k.exact || k.fixed) continue; const double z = (side ? 1 : -1)/f.len*V.d[NV];
+                    for (size_t j = 0; j < k.c.size(); j++) { auto e = dV.insert({gid[k.c[j]], std::array<double, NV>{}}); e.first->second[IB] += z*k.wp[j]; }
                 }
                 mine.append(V.v); mine.append(dV.size()); for (const auto& e : dV) { mine.append(e.first); for (double x : e.second) mine.append(x); }
             }
@@ -530,7 +605,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
                         putG(f.P, label(u[0] + 0.5), x);
                     }
                 }
-                Res[f.P][IB] += F4; Bc& b = bcs[f.bc]; b.sum[IB] += F4; b.sum[3] += F4*W[f.P][IB]*sqr(R1(rc[f.P]))/m.mu0; if (budget) bud[f.P][5] += F4;
+                Res[f.P][IB] += F4; take(P_SHEATH, f.P, F4); Bc& b = bcs[f.bc]; b.sum[IB] += F4; b.sum[3] += F4*W[f.P][IB]*sqr(R1(rc[f.P]))/m.mu0; if (budget) bud[f.P][5] += F4;
             }
         }
 
@@ -557,6 +632,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
                 auto note = [&](int i, double a, double b) { if (budget) { bud[f.P][i] += a*f.S; bud[f.N][i] += b*f.S; } };     // outflow
                 auto noteS = [&](int i, double Fs, double Fm) { note(i, Fs - Fm*entropy(m, W[f.P].data()), -Fs + Fm*entropy(m, W[f.N].data())); };
                 noteS(0, F[5].v, F[0].v); note(5, F[4].v, -F[4].v);
+                auto taken = [&](int k, double q) { take(k, f.P, q*f.S); take(k, f.N, -q*f.S); }; taken(P_FLOW, F[4].v - Fd.v); taken(P_UPWIND, Fd.v);
                 const double rP = R1(rc[f.P]), rN = R1(rc[f.N]), dx = xc[f.N]-xc[f.P], dr = rc[f.N]-rc[f.P], dS = ds(rc[f.P], rc[f.N], f.r);
                 const double dn = f.nx*dx + f.nr*dS, dnT = f.nx*dx + f.nr*dr;
                 double gx1, gs1, gx2, gs2; gradPsi(f.P, gx1, gs1); gradPsi(f.N, gx2, gs2);
@@ -565,15 +641,16 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
                 D2 dpsi = (cN[4]*(rN*rN) - cP[4]*(rP*rP) - corr)/dn;
                 const D2 bf = cP[4]*f.w + cN[4]*(1-f.w), lTe = cP[LTE]*f.w + cN[LTE]*(1-f.w), lTi = cP[LTI]*f.w + cN[LTI]*(1-f.w);
                 const Electrons<D2> qP = electrons(m, cP[LR], cP[LTE]), qN = electrons(m, cN[LR], cN[LTE]); auto mid = [&](const D2& a, const D2& b) { return D2(a*f.w + b*(1-f.w)); };
-                const D2 lrf = mid(qP.lne, qN.lne), eta = resistivity(m, lTe, mid(qP.zeff, qN.zeff));      // lrf: electrons
-                F[4] = F[4] - eta*dpsi/(m.mu0*rf*rf); note(8, -eta.v*dpsi.v/(m.mu0*rf*rf), eta.v*dpsi.v/(m.mu0*rf*rf));
-                if (!m.fluidE) F[3] = F[3] - eta*bf*dpsi/(m.mu0*m.mu0);
+                const D2 lrf = mid(qP.lne, qN.lne), eta = resistivity(m, lTe, mid(qP.zeff, qN.zeff), lrf);      // lrf: electrons
+                const double gn = f.nx*gx + f.nr*gs; const D2 etaJ = withWaves(m, eta, lrf, lTi, lTe, D2(bf*rf), D2((dpsi*dpsi + (gx*gx + gs*gs - gn*gn))*(1/sqr(m.mu0*rf))));     // for the current
+                F[4] = F[4] - etaJ*dpsi/(m.mu0*rf*rf); note(8, -etaJ.v*dpsi.v/(m.mu0*rf*rf), etaJ.v*dpsi.v/(m.mu0*rf*rf)); taken(P_RESISTIVE, -etaJ.v*dpsi.v/(m.mu0*rf*rf));
+                if (!m.fluidE) F[3] = F[3] - etaJ*bf*dpsi/(m.mu0*m.mu0);
                 D2 hP, hN;                                  // electron heating per unit area on the two sides
                 if (m.twoT || m.fluidE)
                 {
                     // eta j^2 from the faces: the flux times the change of psi between the cell and the face. The sum over the faces of
                     // n (x_f - x_P) S is V times the unit tensor for cells of any shape, and the two sides add up to what the field loses.
-                    const D2 q = eta*dpsi/(m.mu0*m.mu0*rf*rf); const double ax = f.x - xc[f.P], as = ds(rc[f.P], f.r, f.r), an = f.nx*ax + f.nr*(f.r - rc[f.P]);
+                    const D2 q = etaJ*dpsi/(m.mu0*m.mu0*rf*rf); const double ax = f.x - xc[f.P], as = ds(rc[f.P], f.r, f.r), an = f.nx*ax + f.nr*(f.r - rc[f.P]);
                     const D2 toFace = dpsi*(dn*an/dnT) + gx*(ax - f.nx*(f.nx*ax + f.nr*as)) + gs*(as - f.nr*(f.nx*ax + f.nr*as));
                     hP = q*toFace; hN = q*(dpsi*dn + corr - toFace);
                 }
@@ -582,7 +659,8 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
                 {
                     const D2 z = Fd*(cN[IB]*(rN*rN) - cP[IB]*(rP*rP))*(1/(2*m.mu0));      // <= 0, exactly what the field loses
                     eP = pm*(cP[1]*f.nx + cP[2]*f.nr); eN = D2(0.0) - pm*(cN[1]*f.nx + cN[2]*f.nr);
-                    if (m.ionE) { hP = hP - z; hN = hN - z; } else { eP = eP + z; eN = eN + z; }        // it acts as a resistance, so it heats the electrons
+                    if (m.ionE && lossToIons) { eP = eP + z; eN = eN + z; }
+                    else if (m.ionE) { hP = hP - z; hN = hN - z; if (m.twoT) note(9, z.v/(m.Re*std::exp(W[f.P][LTE])), z.v/(m.Re*std::exp(W[f.N][LTE]))); } else { eP = eP + z; eN = eN + z; }        // it acts as a resistance, so it heats the electrons
                     if (!m.ionE) { eP = eP - hP; eN = eN - hN; }
                 }
                 if (m.viscous)
@@ -610,16 +688,28 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
                 }
                 if (hall)
                 {
-                    const D2 dpsiT = D2::var((at[f.b][0] - at[f.a][0])/f.len, 2*NV), dpeT = D2::var((at[f.b][1] - at[f.a][1])/f.len, 2*NV+1);
+                    const D2 dpsiT = D2::var((at[f.b][0] - at[f.a][0])/f.len, 2*NV), Tf = exp(lTe), dpeT = D2::var(peSlope(f.a, f.b, f.len, Tf.v), 2*NV+1) + (Tf - Tf.v)*(m.Re*(at[f.b][1] - at[f.a][1])/f.len);
                     const D2 wn = drift(m, dpsiT, lrf, f.rm); D2 bw = (wn.v > 0 ? L : Rr)[IB]*wn;
                     if (fieldUpwind)
                     {
                         const double v = std::abs(fieldSpeed(m, bf.v, rf, f.nx, std::exp(lrf.v), (at[f.b][2] - at[f.a][2])/f.len, planar));
-                        bw = (L[IB] + Rr[IB])*0.5*wn - (Rr[IB] - L[IB])*(0.5*v);
+                        double speed = v;
+                        bw = (L[IB] + Rr[IB])*0.5*wn*m.hallB;
+                        if (freeDrift && (planar || min(corners[f.a].r, corners[f.b].r) > 1e-6*f.rm))      // value only, the matrix keeps the derivatives of the form above
+                        {
+                            const double pP = cP[IB].v*rP*rP, pN = cN[IB].v*rN*rN, pa = at[f.a][0], pb = at[f.b][0], Ga = std::exp(-at[f.a][1])/sqr(R1(corners[f.a].r)), Gb = std::exp(-at[f.b][1])/sqr(R1(corners[f.b].r));
+                            bw.v = -m.hallB*m.hall/(m.mu0*m.qm*f.rm*f.len)*(0.5*(Gb*pb*pb - Ga*pa*pa) - (pP*pP + pP*pN + pN*pN)/6*(Gb - Ga));
+                            speed = rf*rf*m.hall/(m.mu0*m.qm*f.rm*f.len)*std::abs(0.5*(pP + pN)*(Gb - Ga));      // of the same flux, |psi dG/d tau|
+                        }
+                        speed *= m.hallB; const D2 up = (L[IB] - Rr[IB])*(0.5*speed*needed(speed*std::abs(dn)*m.mu0/etaJ.v));
+                        taken(P_DRIFT, bw.v); taken(P_SHEET, up.v);
+                        if (nShow) { const double q = (cP[IB].v*rP*rP - cN[IB].v*rN*rN)*f.S/m.mu0; shown.push_back({{std::abs(up.v*q) + std::abs(bw.v*q), f.x, f.r, up.v*q, bw.v*q, cP[IB].v*rP*rP, cN[IB].v*rN*rN, L[IB].v*rf*rf, Rr[IB].v*rf*rf, at[f.a][0], at[f.b][0], std::exp(at[f.b][1] - at[f.a][1])}}); }
+                        bw = bw + up;
+                        if (driftHeat && m.twoT) { const D2 q = up*(cP[IB]*(rP*rP) - cN[IB]*(rN*rN))*(0.5/m.mu0); hP = hP + q; hN = hN + q; note(9, -q.v/(m.Re*std::exp(W[f.P][LTE])), -q.v/(m.Re*std::exp(W[f.N][LTE]))); }
                     }
                     {
-                        const D2* U = wn.v > 0 ? L : Rr; const double e = -dpeT.v*std::exp(-lrf.v)*(m.hallPe*m.hall/(f.rm*m.qm)), q = std::exp(lnElectrons(m, U[LR], U[LTE]).v)*wn.v;
-                        note(1, q*(driftEntropy(m, U).v - driftEntropy(m, W[f.P].data())), -q*(driftEntropy(m, U).v - driftEntropy(m, W[f.N].data()))); note(6, bw.v, -bw.v); note(7, e, -e);
+                        const D2* U = wn.v > 0 ? L : Rr; const double e = -dpeT.v*(m.hallPe*m.hall/(f.rm*m.qm)), q = std::exp(lrf.v)*wn.v;
+                        note(1, q*(driftEntropy(m, U).v - driftEntropy(m, W[f.P].data())), -q*(driftEntropy(m, U).v - driftEntropy(m, W[f.N].data()))); note(6, bw.v, -bw.v); note(7, e, -e); if (!fieldUpwind) taken(P_DRIFT, bw.v); taken(P_PE, e);
                     }
                     driftFlux(m, wn, dpeT, wn.v > 0 ? L : Rr, lrf, bf, f.rm, planar ? 1 : f.rm*rf, F, bw);
                     if (m.fluidE && !m.ionE)   // w.grad(pe)
@@ -648,7 +738,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
                 {
                     double a[NV], b[NV]; for (int i = 0; i < NV; i++) { a[i] = F[i].d[2*NV]*f.S; b[i] = F[i].d[2*NV+1]*f.S; }
                     const double a3 = a[3];
-                    a[3] = a3 + eP.d[2*NV]*f.S; chain(f.P, 1, f.a, f.b, f.len, a, b); a[3] = a3 - eN.d[2*NV]*f.S; chain(f.N, -1, f.a, f.b, f.len, a, b);
+                    a[3] = a3 + eP.d[2*NV]*f.S; const double Tf = std::exp(lTe.v); chain(f.P, 1, f.a, f.b, f.len, a, b, Tf); a[3] = a3 - eN.d[2*NV]*f.S; chain(f.N, -1, f.a, f.b, f.len, a, b, Tf);
                 }
             }
             else
@@ -660,7 +750,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
                 bool psiFixed = b.psiFixed, TFixed = b.TFixed; double psib = load*b.psi, Tb = b.T, Teb = b.Te;
                 State E; E.fill(0);
                 if (b.type == EXACT) { E = ex(f.x, f.r); psiFixed = TFixed = true; psib = E[4]*rf*rf; Tb = std::exp(E[3]); Teb = std::exp(E[LTE]); }
-                const D1 bb = psiFixed ? D1(psib/(rf*rf)) : c[4]*(rP*rP/(rf*rf));
+                const D1 bb = psiFixed ? D1(psib/(rf*rf)) : I[IB];
                 if (b.type == WALL)
                 {
                     pm = bb*bb*(rf*rf/(2*m.mu0)); const D1 pt = pressure(m, I) + pm; if (m.ionE) pm = pm + pressureE(m, I);
@@ -707,14 +797,16 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
                     mhdFlux(m, Wb, f.nx, f.nr, rf, F, Q, un, a); pm = bb*bb*(rf*rf/(2*m.mu0)); if (m.ionE) { pm = pm + pressureE(m, Wb); eOut = un*enthalpyE(m, Wb); if (kineticEnergy) kineticFlux(m, Wb, Wb, c + 1, Wb + 1, f.nx, f.nr, rf, pm, F); }
                 }
                 const double dx = f.x - xc[P], dnT = f.nx*dx + f.nr*(f.r - rc[P]);
-                const Electrons<D1> qe_ = electrons(m, c[LR], c[LTE]); const D1 eta = resistivity(m, c[LTE], qe_.zeff); D1 heat;             // heat: electron heating per unit area
+                double resistive = 0;
+                const Electrons<D1> qe_ = electrons(m, c[LR], c[LTE]); const D1 eta = resistivity(m, c[LTE], qe_.zeff, qe_.lne); D1 heat;             // heat: electron heating per unit area
                 if (psiFixed)
                 {
                     const double dn = f.nx*dx + f.nr*ds(rc[P], f.r, f.r);
                     double gx, gs; gradPsi(P, gx, gs); const double dS = ds(rc[P], f.r, f.r), along = gx*(dx - f.nx*dn) + gs*(dS - f.nr*dn);
                     const D1 jump = psib - c[4]*(rP*rP), dpsi = (jump - along)/dn;
-                    F[4] = F[4] - eta*dpsi/(m.mu0*rf*rf); if (!m.fluidE) F[3] = F[3] - eta*bb*dpsi/(m.mu0*m.mu0);
-                    if (m.twoT || m.fluidE) heat = eta*dpsi*jump*(1/(m.mu0*m.mu0*rf*rf));
+                    const double gn = f.nx*gx + f.nr*gs; const D1 etaJ = withWaves(m, eta, qe_.lne, c[LTI], c[LTE], D1(bb*rf), D1((dpsi*dpsi + (gx*gx + gs*gs - gn*gn))*(1/sqr(m.mu0*rf))));
+                    F[4] = F[4] - etaJ*dpsi/(m.mu0*rf*rf); resistive = -etaJ.v*dpsi.v/(m.mu0*rf*rf); if (!m.fluidE) F[3] = F[3] - etaJ*bb*dpsi/(m.mu0*m.mu0);
+                    if (m.twoT || m.fluidE) heat = etaJ*dpsi*jump*(1/(m.mu0*m.mu0*rf*rf));
                 }
                 if (m.fluidE) eB = pm*(c[1]*f.nx + c[2]*f.nr); if (m.fluidE && !m.ionE) eB = eB - heat;
                 if (m.viscous && (b.type == EXACT || b.type == WALL))      // none through inlets and outlets; a slip wall takes the normal stress only
@@ -753,9 +845,10 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
                         eOut = eOut + q; heat = heat - (q - exp(c[LTE])*Gn*(m.Re*m.g/(m.g - 1)));       // the entropy row has the enthalpy of Gn already
                     }
                 }
+                double Tw = 0;       // temperature in the slope of pe
                 if (hall)
                 {
-                    const double a = (at[f.b][0] - at[f.a][0])/f.len, e = (at[f.b][1] - at[f.a][1])/f.len;
+                    const double a = (at[f.b][0] - at[f.a][0])/f.len;
                     const D1 lnI = lnElectrons(m, I[LR], I[LTE]), wn = drift(m, D1::var(a, NV), lnI, f.rm);
                     if (b.type == WALL && !psiFixed)
                     {
@@ -770,18 +863,22 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
                     else
                     {
                         D1 X[NV]; for (int k = 0; k < NV; k++) X[k] = b.type == EXACT ? D1(E[k]) : b.type == WALL ? I[k] : Wb[k];
-                        driftFlux(m, wn, D1::var(e, NV+1), wn.v > 0 && b.type != MASSFLOW && b.type != FIXED ? I : X, lnElectrons(m, X[LR], X[LTE]), bb, f.rm, planar ? 1 : f.rm*rf, F, (wn.v > 0 && b.type != MASSFLOW && b.type != FIXED ? I : X)[IB]*wn);
-                        if (m.ionE) eOut = eOut + pressureE(m, wn.v > 0 && b.type != MASSFLOW && b.type != FIXED ? I : X)*wn*(m.g/(m.g - 1));
+                        const D1 Tf = exp(X[LTE]); Tw = Tf.v;
+                        driftFlux(m, wn, D1::var(peSlope(f.a, f.b, f.len, Tw), NV+1) + (Tf - Tw)*(m.Re*(at[f.b][1] - at[f.a][1])/f.len), wn.v > 0 && b.type != MASSFLOW && b.type != FIXED ? I : X, lnI, bb, f.rm, planar ? 1 : f.rm*rf, F, (wn.v > 0 && b.type != MASSFLOW && b.type != FIXED ? I : X)[IB]*wn);
+                        if (m.ionE) eOut = eOut + exp(lnI + (wn.v > 0 && b.type != MASSFLOW && b.type != FIXED ? I : X)[LTE])*wn*(m.Re*m.g/(m.g - 1));
                         if (m.fluidE && !m.ionE) eB = eB - wn*(exp(X[LR] + X[LTE]) - exp(c[LR] + c[LTE]))*m.Re;
                     }
                 }
-                if (budget) { bud[P][0] += (F[5].v - F[0].v*entropy(m, W[P].data()))*f.S; bud[P][5] += F[4].v*f.S; bud[P][2] -= heat.v*f.S/(m.Re*std::exp(W[P][LTE])); }
+                if (budget) { bud[P][0] += (F[5].v - F[0].v*entropy(m, W[P].data()))*f.S; bud[P][5] += F[4].v*f.S; bud[P][b.type == WALL && !psiFixed ? 10 : 2] -= heat.v*f.S/(m.Re*std::exp(W[P][LTE])); }
                 if (m.twoT)
                 {
                     const D1 a = heat*exp(-c[LTE])*(-f.S/m.Re); Res[P][LTE] += a.v; for (int j = 0; j < NV; j++) diag[P][LTE*NV+j] += a.d[j];
-                    if (jac && hall) { double x[NV] = {0}, z[NV] = {0}; x[LTE] = a.d[NV]; chain(P, 1, f.a, f.b, f.len, x, z); }
+                    if (jac && hall) { double x[NV] = {0}, z[NV] = {0}; x[LTE] = a.d[NV]; chain(P, 1, f.a, f.b, f.len, x, z, Tw); }
                 }
                 for (int i = 0; i < NV; i++) b.sum[i] += F[i].v*f.S;
+                {
+                    const double psiB = bb.v*rf*rf/m.mu0*f.S, dPsi = W[P][IB]*rP*rP/m.mu0*f.S - psiB; power[P_IN] += F[4].v*psiB; power[P_RESISTIVE] += resistive*dPsi; power[P_BOUNDARY] += (F[4].v - resistive)*dPsi;
+                }
                 if (m.fluidE) b.sum[3] += (F[4].v*bb.v*rf*rf/m.mu0 + eOut.v)*f.S;      // the reported energy flux includes the Poynting flux
                 b.sum[NV] += bb.v*bb.v*rf*rf/(2*m.mu0)*f.nx*f.S;
                 if (m.fluidE) F[3] = F[3] + eB;
@@ -791,7 +888,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
                 if (jac && hall)
                 {
                     double x[NV], z[NV]; for (int i = 0; i < NV; i++) { x[i] = F[i].d[NV]*f.S; z[i] = F[i].d[NV+1]*f.S; }
-                    chain(P, 1, f.a, f.b, f.len, x, z);
+                    chain(P, 1, f.a, f.b, f.len, x, z, Tw);
                 }
             }
         }
@@ -803,19 +900,21 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
         for (label c = 0; c < nC; c++)
         {
             D1 w[NV]; for (int k = 0; k < NV; k++) w[k] = D1::var(W[c][k], k);
-            const D1 b = w[IB], eta = resistivity(m, w[LTE], electrons(m, w[LR], w[LTE]).zeff); const double r = R1(rc[c]);
+            const Electrons<D1> qc = electrons(m, w[LR], w[LTE]); const D1 b = w[IB], eta = resistivity(m, w[LTE], qc.zeff, qc.lne); const double r = R1(rc[c]);
             const D1 g = (pressure(m, w) - b*b*(r*r/(2*m.mu0)))*Sw[c];
             D1 heat;
             if (axisA[c] > 0)       // uniform current density inside the axis cell
             {
-                D1 e = eta*b*(2*axisA[c]/m.mu0); double x[NV] = {0}, z[NV] = {0};
+                const D1 etaJ = withWaves(m, eta, qc.lne, w[LTI], w[LTE], D1(b*r), D1(b*b*(4/(m.mu0*m.mu0))));
+                D1 e = etaJ*b*(2*axisA[c]/m.mu0); double x[NV] = {0}, z[NV] = {0};
                 if (hall)           // E_x on the axis includes the electron pressure
                 {
-                    const label ka = axisCorner[c][0], kb = axisCorner[c][1]; const double len = corners[kb].x - corners[ka].x, q = (at[kb][1] - at[ka][1])/len; const D1 h = D1::var(q, NV+1)*exp(-lnElectrons(m, w[LR], w[LTE]))*(-axisA[c]*m.hallPe*m.hall/m.qm);
-                    e = e + h; z[IB] = h.d[NV+1]; if (jac) chain(c, 1, ka, kb, len, x, z);
+                    const label ka = axisCorner[c][0], kb = axisCorner[c][1]; const double len = corners[kb].x - corners[ka].x, T = std::exp(w[LTE].v); const D1 h = (D1::var(peSlope(ka, kb, len, T), NV+1) + (exp(w[LTE]) - T)*(m.Re*(at[kb][1] - at[ka][1])/len))*(-axisA[c]*m.hallPe*m.hall/m.qm);
+                    take(P_PE, c, h.v); take(P_RESISTIVE, c, e.v); e = e + h; z[IB] = h.d[NV+1]; if (jac) chain(c, 1, ka, kb, len, x, z, T);
                 }
+                else take(P_RESISTIVE, c, e.v);
                 Res[c][4] += e.v; for (int j = 0; j < NV; j++) diag[c][4*NV+j] += e.d[j];
-                if (m.twoT || m.fluidE) heat = eta*b*b*(4*(V[c] - joinOut[c])/(m.mu0*m.mu0));
+                if (m.twoT || m.fluidE) heat = etaJ*b*b*(4*(V[c] - joinOut[c])/(m.mu0*m.mu0));
             }
             if (m.fluidE)
             {
@@ -868,22 +967,65 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
         ex.t = -dt; for (label c = 0; c < nC; c++) { if (ex.name != "none") W[c] = ex(xc[c], rc[c]); cellQ(c, Qn[c], nullptr); }
         W = W0; ex.t = 0;
     }
-    bool ok = true; label totalIter = 0;
-    auto advance = [&](label step, double cflStart)     // one steady solve or one time step
+    // newtonKrylov: the matrix leaves out how the cell gradients and the limited reconstruction depend on the unknowns, so with it alone the
+    // iteration for second-order fluxes is not Newton's method. GMRES then works with differences of the full residual along each search
+    // direction, and the matrix is the preconditioner. The converged state is the same.
+    const bool krylov = dict.lookupOrDefault<Switch>("newtonKrylov", false) && !frozen;
+    const double krylovTol = dict.lookupOrDefault<scalar>("krylovTolerance", 1e-2); const label krylovMax = dict.lookupOrDefault<label>("krylovIterations", 60);
+    // lineSearch: Newton steps without a time term, shortened until the residual falls. Used for the steps of a continuation, which start close
+    // to a solution, also where that solution is not stable in time
+    const bool localElectrons = dict.lookupOrDefault<Switch>("electronTimeStep", false);
+    const bool search = krylov && dict.lookupOrDefault<Switch>("lineSearch", false);
+    // arcLength: the continuation parameter is an unknown too, and the added equation fixes the distance ds from the last state (Wb, pb) along the
+    // direction (tx, tp) of the branch. This passes points where the branch turns back in the parameter. th: weight of the state in the distance
+    const bool arcLength = search && dict.lookupOrDefault<Switch>("arcLength", false);
+    struct Arc { std::vector<State> Wb, tx; double pb, tp, ds, th; }; double* par = nullptr;
+    // the scaled residual with the rows combined as in the matrix
+    auto scaled = [&](std::vector<State>& S)
     {
-        if (dt > 0) { Qnn = Qn; for (label c = 0; c < nC; c++) cellQ(c, Qn[c], nullptr); ex.t = (step + 1)*dt; }
-        const bool bdf2 = step > 0 || ex.name != "none"; const double a0 = bdf2 ? 1.5 : 1, a1 = bdf2 ? -2 : -1, a2 = bdf2 ? 0.5 : 0;
-        label linIts = 0; double res0 = 0, resOld = 0, cfl = cflStart; ok = false; std::vector<State> Wold = W;
+        for (label c = 0; c < nC; c++)
+        {
+            S[c] = Res[c]; const double u = W[c][1], w = W[c][2];
+            if (heatRow) S[c][3] += -u*Res[c][1] - w*Res[c][2] + 0.5*(u*u + w*w)*Res[c][0];
+            for (int i = 0; i < NV; i++) S[c][i] = !m.twoT && i == LTE ? W[c][LTE] - W[c][LTI] : S[c][i]*t0/(V[c]*Qs[i]);
+        }
+    };
+    auto worst = [&](const std::vector<State>& from)        // the cell and row with the largest residual
+    {
+        double w = 0; label cw = 0, iw = 0; for (label c = 0; c < nC; c++) for (int i = 0; i < NV; i++) { const double q = mag(Res[c][i])*t0/(V[c]*Qs[i]); if (q > w) { w = q; cw = c; iw = i; } }
+        const double most = returnReduce(w, maxOp<scalar>()); if (w == most) Pout<< "WORST row " << iw << " residual " << w << " at x " << xc[cw] << " r " << rc[cw] << " rho " << std::exp(W[cw][LR]) << " u " << W[cw][1] << " " << W[cw][2]
+            << " Ti/eV " << std::exp(W[cw][LTI])/11604.5 << " Te/eV " << std::exp(W[cw][LTE])/11604.5 << " at the start: rho " << std::exp(from[cw][LR]) << " Te/eV " << std::exp(from[cw][LTE])/11604.5 << endl;
+    };
+    const label patience = dict.lookupOrDefault<label>("patience", 0);     // steady: iterations without a new smallest residual after which the solve ends, 0: never
+    bool ok = true; label totalIter = 0; const label historyEvery = dict.lookupOrDefault<label>("historyEvery", 10);
+    auto advance = [&](label step, double cflStart, bool newton = false, const Arc* arc = nullptr)     // one steady solve or one time step
+    {
+        if (newton) cflStart = 1e12; label tiny = 0;
+        if (dt > 0 && dtOld <= 0) { Qnn = Qn; for (label c = 0; c < nC; c++) cellQ(c, Qn[c], nullptr); ex.t = (step + 1)*dt; }
+        const bool bdf2 = step > 0 || ex.name != "none"; const double wr = dtOld > 0 ? dt/dtOld : 1, a0 = bdf2 ? (1 + 2*wr)/(1 + wr) : 1, a1 = bdf2 ? -(1 + wr) : -1, a2 = bdf2 ? wr*wr/(1 + wr) : 0;
+        double least = GREAT; label since = 0; label linIts = 0; double res0 = 0, resOld = 0, cfl = cflStart; ok = false; std::vector<State> Wold = W; const std::vector<State> Wold0 = W;
         for (label it = 0; it < maxIter; it++)
         {
-            assemble(true);
+            assemble(true); std::vector<State> S0(krylov ? nC : 0), S1(S0); std::vector<Block> Tm(krylov ? nC : 0); if (krylov) scaled(S0);
             scalarField rhs(nC*NV), dx(nC*NV, 0.0); double rn[NV] = {0}, vt = 0;
             for (label c = 0; c < nC; c++)
             {
                 State Q; Block J; cellQ(c, Q, &J);
                 const double B = W[c][4]*R1(rc[c]);
                 const double cf = std::sqrt(m.g*(m.Ri*std::exp(W[c][LTI]) + m.Re*std::exp(W[c][LTE] + lneOf(W[c]) - W[c][LR])) + B*B/(m.mu0*std::exp(W[c][0]))), h = std::sqrt(V[c]/max(mesh.bounds().span().z()*rc[c]/mesh.bounds().max().y(), SMALL));
-                const double dtau = cfl*h/(std::hypot(W[c][1], W[c][2]) + cf);
+                double fast = 0;       // electronTimeStep: rates of the electrons in this cell, by their drift across it and by resistive heating
+                if (localElectrons && m.hall > 0)
+                {
+                    const double r = R1(rc[c]), j = std::hypot(sqr(r)*grad[c][8], sqr(r)*grad[c][9] + (planar ? 0 : 2*r*W[c][IB]))/(m.mu0*r), le = lneOf(W[c]);
+                    fast = m.hall*j*std::exp(-le)/(m.qm*h) + (m.g - 1)*resistivity(m, W[c][LTE], double(electrons(m, W[c][LR], W[c][LTE]).zeff), le)*j*j/(m.Re*std::exp(le + W[c][LTE]));
+                }
+                const double dtau = cfl/((std::hypot(W[c][1], W[c][2]) + cf)/h + fast);
+                if (krylov)         // the time term, scaled and combined in the same way
+                {
+                    const double u = W[c][1], w = W[c][2], ke = 0.5*(u*u + w*w); Block& T = Tm[c]; T = J;
+                    if (heatRow) for (int j = 0; j < NV; j++) T[3*NV+j] += -u*T[NV+j] - w*T[2*NV+j] + ke*T[j];
+                    for (int i = 0; i < NV; i++) for (int j = 0; j < NV; j++) T[i*NV+j] = !m.twoT && i == LTE ? 0 : T[i*NV+j]*(dt > 0 ? a0/dt : 1/dtau)*t0/Qs[i]*Ws[j];
+                }
                 for (int i = 0; i < NV; i++)
                 {
                     if (dt > 0) Res[c][i] += V[c]*(a0*Q[i] + a1*Qn[c][i] + a2*Qnn[c][i])/dt;
@@ -916,59 +1058,211 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
             }
             if (dt <= 0) Info<< "ITER " << it << " res " << res << " CFL " << cfl << " linear " << linIts << " time " << runTime.elapsedClockTime() << endl;
             if (res < tol) { ok = true; totalIter += it; break; }
+            if (dt <= 0 && patience > 0)
+            {
+                if (res < 0.9*least) { least = res; since = 0; } else since++;
+                if (since > 0 && since % 10 == 0) worst(Wold0);
+                if (since >= patience) { Info<< "stalled, smallest residual " << least << endl; break; }
+            }
             if (res > 1e6*max(res0, 1.0)) { Info<< "DIVERGED" << endl; break; }
             if (!std::isfinite(res)) { Info<< "residual is not finite" << endl; break; }
-            if (!A.solve(rhs, dx)) { Info<< "linear solve failed, PETSc reason " << A.reason() << endl; break; }
+            bool solved; double dp = 0;
+            if (krylov)
+            {
+                const std::vector<State> Wk = W; double xx = 0; for (label c = 0; c < nC; c++) for (int k = 0; k < NV; k++) xx += sqr(W[c][k]/Ws[k]); reduce(xx, sumOp<scalar>());
+                auto product = [&](const scalar* v, scalar* y)
+                {
+                    double vv = 0; for (label i = 0; i < nC*NV; i++) vv += v[i]*v[i]; reduce(vv, sumOp<scalar>());
+                    if (!(vv > 0)) { for (label i = 0; i < nC*NV; i++) y[i] = vv; return; }
+                    const double h = 1.5e-8*std::sqrt((1 + xx)/vv);
+                    for (label c = 0; c < nC; c++) for (int k = 0; k < NV; k++) W[c][k] = Wk[c][k] + h*v[c*NV+k]*Ws[k];
+                    assemble(false); scaled(S1);
+                    for (label c = 0; c < nC; c++) for (int i = 0; i < NV; i++)
+                    { double q = (S1[c][i] - S0[c][i])/h; for (int j = 0; j < NV; j++) q += Tm[c][i*NV+j]*v[c*NV+j]; y[c*NV+i] = q; }
+                };
+                solved = A.solveMatrixFree(product, rhs, dx, krylovTol, krylovMax); W = Wk;
+                if (solved && arc)
+                {
+                    const double p0 = *par, h = 1e-6; *par = p0 + h; assemble(false); scaled(S1); *par = p0;
+                    scalarField rp(nC*NV), dq(nC*NV, 0.0); for (label c = 0; c < nC; c++) for (int i = 0; i < NV; i++) rp[c*NV+i] = -(S1[c][i] - S0[c][i])/h;
+                    solved = A.solveMatrixFree(product, rp, dq, krylovTol, krylovMax); W = Wk;
+                    double n0 = 0, n1 = 0, n2 = 0;
+                    for (label c = 0; c < nC; c++) for (int k = 0; k < NV; k++) { const double t = arc->tx[c][k]*arc->th; n0 += t*(W[c][k] - arc->Wb[c][k])/Ws[k]; n1 += t*dx[c*NV+k]; n2 += t*dq[c*NV+k]; }
+                    reduce(n0, sumOp<scalar>()); reduce(n1, sumOp<scalar>()); reduce(n2, sumOp<scalar>());
+                    dp = (arc->ds - n0 - arc->tp*(p0 - arc->pb) - n1)/(arc->tp + n2); forAll(dx, i) dx[i] += dp*dq[i];
+                }
+                if (solved && A.reason() < 0) Info<< "GMRES residual reduced to " << A.residual()/A.initialResidual() << " only" << endl;
+            }
+            else solved = A.solve(rhs, dx);
+            if (!solved) { Info<< "linear solve failed, PETSc reason " << A.reason() << endl; break; }
             linIts = A.nIterations(); double big = 0; for (label c = 0; c < nC; c++) big = max(big, max(mag(dx[c*NV]), max(mag(dx[c*NV+LTI]), mag(dx[c*NV+LTE]))));
             reduce(big, maxOp<scalar>());
             const double al = min(1.0, maxLog/max(big, SMALL));
+            if (newton)
+            {
+                const std::vector<State> Wk = W; const double p0 = arc ? *par : 0; double f0 = 0, f1 = 0, a = al; for (const State& q : S0) for (double z : q) f0 += z*z; reduce(f0, sumOp<scalar>()); bool lower = false;
+                for (label i = 0; i < 10 && !lower; i++, a *= 0.5)
+                {
+                    for (label c = 0; c < nC; c++) for (int k = 0; k < NV; k++) W[c][k] = Wk[c][k] + a*dx[c*NV+k]*Ws[k];
+                    if (arc) *par = p0 + a*dp;
+                    assemble(false); scaled(S1); f1 = 0; for (const State& q : S1) for (double z : q) f1 += z*z; reduce(f1, sumOp<scalar>());
+                    lower = std::isfinite(f1) && std::sqrt(f1) <= (1 - 1e-4*a)*std::sqrt(f0); if (lower) break;
+                }
+                Info<< "STEP " << a << " of the Newton step, residual " << std::sqrt(f0) << " to " << std::sqrt(f1) << endl;
+                tiny = a < 0.01 ? tiny + 1 : 0;
+                if (!lower || tiny > 2) { W = Wk; if (arc) *par = p0; Info<< "line search failed" << endl; break; }
+                resOld = res; Wold = W; continue;
+            }
             if (al < 1 && dt <= 0)      // the cell that limits the step
                 for (label c = 0; c < nC; c++) for (int k : {int(LR), int(LTI), int(LTE)}) if (mag(dx[c*NV+k]) == big)
                     Pout<< "LIMIT " << (k == LR ? "rho" : k == LTI ? "Ti" : "Te") << " " << dx[c*NV+k] << " at x " << xc[c] << " r " << rc[c] << " rho " << std::exp(W[c][LR]) << " Ti " << std::exp(W[c][LTI]) << " Te " << std::exp(W[c][LTE]) << endl;
             if (al < rejectBelow) { cfl *= 0.2; if (cfl < cflMin) { Info<< "stalled, CFL " << cfl << endl; break; } resOld = res; Wold = W; continue; }
             Wold = W;
-            for (label c = 0; c < nC; c++) for (int k = 0; k < NV; k++) W[c][k] += al*dx[c*NV+k]*Ws[k];
+            // Newton steps that jump back and forth across a corner of a limiter: take part of the step, the next one starts between the two
+            const double part = krylov && dt <= 0 && cfl > 1e3 && res > 0.5*resOld ? 0.4 : 1;
+            for (label c = 0; c < nC; c++) for (int k = 0; k < NV; k++) W[c][k] += part*al*dx[c*NV+k]*Ws[k];
             // switched evolution relaxation, no growth while updates are cut
             cfl = al < 1 ? 0.5*cfl : min(cflMax, cfl*min(3.0, max(0.2, 1.5*resOld/res)));
             resOld = res;
             if (dt <= 0 && cfl < cflMin) { Info<< "stalled, CFL " << cfl << endl; break; }
         }
         if (!ok) Info<< "NOT CONVERGED in step " << step << endl;
+        if (!ok && dt > 0)
+        {
+            worst(Wold0);
+        }
+    };
+    // for every patch the outward mass flux, axial force and flux of b, over the mesh wedge, on the line of TIME or POINT
+    auto powerLine = [&]
+    {
+        const char* name[NP] = {"flow", "upwinding", "drift", "driftSheet", "electronPressure", "resistive", "boundary", "sheath", "in"}; Info<< "POWER";
+        for (int k = 0; k < NP; k++) Info<< " " << name[k] << " " << returnReduce(power[k], sumOp<scalar>()); Info<< endl;
+    };
+    auto patchSums = [&]
+    {
+        for (const Bc& b : bcs) Info<< " " << b.name << " " << returnReduce(b.sum[0], sumOp<scalar>()) << " " << returnReduce(b.sum[1], sumOp<scalar>()) << " " << returnReduce(b.sum[4], sumOp<scalar>());
+        Info<< endl;
+    };
+    // the hottest electrons and what heats them
+    auto hottest = [&](label n)
+    {
+        assemble(false); std::vector<std::pair<double, label>> hot; for (label c = 0; c < nC; c++) hot.push_back({-W[c][LTE], c}); std::sort(hot.begin(), hot.end());
+        for (label i = 0; i < min(n, nC); i++)
+        {
+            const label c = hot[i].second; const char* name[] = {"ionFlow", "drift", "joule", "conduction", "exchange", "ionFlow", "drift", "pe", "resistive"};
+            Pout<< "BUDGET x " << xc[c] << " r " << rc[c] << " rho " << std::exp(W[c][LR]) << " Te/eV " << std::exp(W[c][LTE])/11604.5 << " Ti/eV " << std::exp(W[c][LTI])/11604.5 << " psi " << W[c][IB]*sqr(R1(rc[c])) << " | dlnTe/dt 1/s:";
+            for (label k = 0; k < 5; k++) Pout<< " " << name[k] << " " << -(m.g - 1)*bud[c][k]/(V[c]*std::exp(W[c][LR]));
+            Pout<< " upwinding " << -(m.g - 1)*bud[c][9]/(V[c]*std::exp(W[c][LR])) << " wall " << -(m.g - 1)*bud[c][10]/(V[c]*std::exp(W[c][LR])) << " | dlnb/dt:"; for (label k = 5; k < 9; k++) Pout<< " " << name[k] << " " << -bud[c][k]/(V[c]*W[c][IB]);
+            Pout<< endl;
+        }
+    };
+    // the state in the form that initial { file } reads
+    auto writeState = [&](const word& name)
+    {
+        List<scalarList> all(Pstream::nProcs()); List<labelList> no(Pstream::nProcs()); scalarList& q = all[Pstream::myProcNo()]; q.setSize(nC*6); no[Pstream::myProcNo()] = cellNo;
+        for (label c = 0; c < nC; c++) { const double v[] = {std::exp(W[c][LR]), W[c][1], W[c][2], std::exp(W[c][LTI]), W[c][IB]*sqr(R1(rc[c])), std::exp(W[c][LTE])}; for (label k = 0; k < 6; k++) q[c*6+k] = v[k]; }
+        Pstream::gatherList(all); Pstream::gatherList(no); if (!Pstream::master()) return;
+        std::vector<std::pair<label, label>> at(nAll); forAll(no, i) forAll(no[i], c) at[no[i][c]] = {i, c};
+        { OFstream os(runTime.rootPath()/runTime.globalCaseName()/name); os.precision(12); for (const auto& a : at) for (label k = 0; k < 6; k++) os << all[a.first][a.second*6+k] << (k < 5 ? ' ' : '\n'); }
+    };
+    auto save = [&](double p)       // the last converged state of a ramp
+    {
+        double hot = 0; for (label c = 0; c < nC; c++) hot = max(hot, W[c][LTE]);
+        Info<< "POINT " << p << " iterations " << totalIter << " clock " << runTime.elapsedClockTime() << " deltaT 0 maxTe " << std::exp(returnReduce(hot, maxOp<scalar>()))/11604.5; patchSums(); powerLine();
+        writeState("last.txt"); if (Pstream::master()) OFstream(runTime.rootPath()/runTime.globalCaseName()/"last.load")() << p << endl;
     };
     if (dict.found("continuation") && dt <= 0)
     {
         // Raise the current, or the strength of the electron drift, in converged steps with a secant predictor. A failed step is undone
         // and halved.
         const dictionary& cd = dict.subDict("continuation"); const word what = cd.lookupOrDefault<word>("parameter", "current");
-        if (what != "current" && what != "drift" && what != "reconstruction" && what != "sheathVoltage") FatalErrorInFunction << "continuation parameter is current, drift, reconstruction or sheathVoltage" << exit(FatalError);
-        double& p = what == "drift" ? m.hall : what == "reconstruction" ? order : what == "sheathVoltage" ? sheathV : load;
-        double dl = cd.lookup<scalar>("step"); const double dlMin = cd.lookup<scalar>("minStep"), cflNext = cd.lookupOrDefault<scalar>("CFL", 100);
+        if (what != "current" && what != "drift" && what != "reconstruction" && what != "sheathVoltage" && what != "waves" && what != "transverse" && what != "attractingSheath" && what != "heldResistivity" && what != "hallForce") FatalErrorInFunction << "continuation parameter is current, drift, reconstruction, sheathVoltage, waves, transverse, attractingSheath, heldResistivity or hallForce" << exit(FatalError);
+        double& p = what == "drift" ? m.hall : what == "reconstruction" ? order : what == "sheathVoltage" ? sheathV : what == "waves" ? m.anF : what == "transverse" ? m.trF : what == "attractingSheath" ? m.above : what == "heldResistivity" ? m.held : what == "hallForce" ? m.hallB : load; par = &p;
+        double dl = cd.lookup<scalar>("step"); const double dlMin = cd.lookup<scalar>("minStep"), dlMax = cd.lookupOrDefault<scalar>("maxStep", GREAT), cflNext = cd.lookupOrDefault<scalar>("CFL", 100);
+        const double pEnd = cd.lookupOrDefault<scalar>("last", 1), up = pEnd < cd.lookup<scalar>("first") ? -1 : 1;      // last < first: the ramp goes down
+        auto notYet = [&](double q) { return up*(pEnd - q) > 0; }; auto next = [&](double q) { return up > 0 ? min(pEnd, q + dl) : max(pEnd, q - dl); };
         const std::vector<State> W0 = W;
         p = cd.lookup<scalar>("first"); advance(0, cfl0);
-        while (!ok && p < 1)     // any converged state can start the ramp, so try the next current from the initial state
+        while (!ok && notYet(p))     // any converged state can start the ramp, so try the next current from the initial state
         {
             Info<< "LOAD " << p << " failed total iterations " << totalIter << endl;
-            W = W0; p = min(1.0, p + dl); advance(0, cfl0);
+            W = W0; p = next(p); advance(0, cfl0);
         }
         Info<< "LOAD " << p << (ok ? " converged" : " failed") << " total iterations " << totalIter << endl;
         std::vector<State> Wa = W, Wb = W; double la = p, lb = p;       // last two converged states
-        while (ok && lb < 1)
+        if (ok) save(p);
+        Arc arc; arc.th = 0; double ds = 0;
+        while (ok && notYet(lb))
         {
-            p = min(1.0, lb + dl); const double f = lb > la ? (p - lb)/(lb - la) : 0;
+            if (arcLength && lb != la)       // the first two states are there, so follow the branch
+            {
+                auto length = [&](const std::vector<State>& a, const std::vector<State>& b) { double q = 0; for (label c = 0; c < nC; c++) for (int k = 0; k < NV; k++) q += sqr((a[c][k] - b[c][k])/Ws[k]); reduce(q, sumOp<scalar>()); return q; };
+                arc.th = sqr(lb - la)/length(Wb, Wa); ds = dl*std::sqrt(2.0); arc.tx.resize(nC); label fails = 0; const label maxSteps = cd.lookupOrDefault<label>("maxSteps", 200);
+                for (label i = 0; i < maxSteps && fails < 12; i++)
+                {
+                    const double n = std::sqrt(arc.th*length(Wb, Wa) + sqr(lb - la)); arc.tp = (lb - la)/n; arc.Wb = Wb; arc.pb = lb; arc.ds = ds;
+                    for (label c = 0; c < nC; c++) for (int k = 0; k < NV; k++) { arc.tx[c][k] = (Wb[c][k] - Wa[c][k])/Ws[k]/n; W[c][k] = Wb[c][k] + ds*arc.tx[c][k]*Ws[k]; }
+                    p = lb + ds*arc.tp; const label before = totalIter; advance(0, cflNext, true, &arc);
+                    Info<< "LOAD " << p << (ok ? " converged" : " failed") << " total iterations " << totalIter << " arc " << ds << " slope " << arc.tp << endl;
+                    if (!ok) { ds *= 0.4; W = Wb; p = lb; fails++; continue; }
+                    fails = 0; if (totalIter - before < 7) ds *= 1.5; Wa = Wb; la = lb; Wb = W; lb = p; save(p);
+                    if (!notYet(lb))        // solve at the end of the ramp between the last two states
+                    {
+                        const double g = (pEnd - la)/(lb - la); for (label c = 0; c < nC; c++) for (int k = 0; k < NV; k++) W[c][k] = Wa[c][k] + g*(Wb[c][k] - Wa[c][k]);
+                        p = pEnd; advance(0, cflNext, true); Info<< "LOAD " << p << (ok ? " converged" : " failed") << " total iterations " << totalIter << endl;
+                        if (ok) { Wb = W; lb = p; save(p); break; } W = Wb; p = lb; break;
+                    }
+                }
+                ok = ok && lb == pEnd; break;
+            }
+            p = next(lb); const double f = lb != la ? (p - lb)/(lb - la) : 0;
             for (label c = 0; c < nC; c++) for (int k = 0; k < NV; k++) W[c][k] = Wb[c][k] + f*(Wb[c][k] - Wa[c][k]);
-            const label before = totalIter; advance(0, cflNext);
+            const label before = totalIter; const std::vector<State> Wp = W; advance(0, cflNext, search);
+            if (!ok && search) { Info<< "with time steps" << endl; W = Wp; advance(0, cflNext); }       // these can move to another branch where this one turns back
             Info<< "LOAD " << p << (ok ? " converged" : " failed") << " total iterations " << totalIter << endl;
-            if (ok) { Wa = Wb; la = lb; Wb = W; lb = p; if (totalIter - before < 40) dl *= 1.5; }
+            if (ok)
+            {
+                Wa = Wb; la = lb; Wb = W; lb = p; save(p); if (totalIter - before < (search ? 8 : 40)) dl = min(1.5*dl, dlMax);
+                double big = 0; label at = 0, k0 = 0; for (label c = 0; c < nC; c++) for (int k = 0; k < NV; k++) { const double q = mag(Wb[c][k] - Wa[c][k])/Ws[k]/mag(lb - la); if (q > big) { big = q; at = c; k0 = k; } }
+                const double most = returnReduce(big, maxOp<scalar>()); if (big == most) Pout<< "RATE " << most << " of unknown " << k0 << " at x " << xc[at] << " r " << rc[at] << endl;      // grows without limit where the solution folds back
+            }
             else { W = Wb; p = lb; dl *= 0.5; if (dl > dlMin) ok = true; }
         }
         Info<< "LAST CONVERGED LOAD " << lb << endl;
+    }
+    else if (dt > 0 && ex.name == "none")
+    {
+        // variable steps of the second-order backward formula. A step that does not converge is repeated with a third of its length
+        const double dtMax = dict.lookupOrDefault<scalar>("maxDeltaT", dt), tEnd = nSteps*dt, dtMin = 1e-5*dt; double t = 0;
+        const double dtState = dict.lookupOrDefault<scalar>("stateEvery", 0); label nState = 0;      // time between saved states state_<n>.txt, 0: none
+        for (label c = 0; c < nC; c++) cellQ(c, Qn[c], nullptr); dtOld = dt;
+        for (label step = 0; t < tEnd*(1 - 1e-9); )
+        {
+            const std::vector<State> Wn = W; const label before = totalIter; advance(step, cfl0);
+            if (!ok) { W = Wn; dt /= 3; if (dt < dtMin) break; continue; }
+            t += dt; step++; dtOld = dt; if (dtState > 0 && t >= nState*dtState) { Info<< "STATE " << nState << " time " << t << endl; writeState("state_" + Foam::name(nState++) + ".txt"); }
+            Qnn = Qn; for (label c = 0; c < nC; c++) cellQ(c, Qn[c], nullptr);
+            if (step % historyEvery == 0 || dt < 0.01*dtMax)        // forces and fluxes through the patches in time
+            {
+                double hot = 0; for (label c = 0; c < nC; c++) hot = max(hot, W[c][LTE]);
+                Info<< "TIME " << t << " iterations " << totalIter << " clock " << runTime.elapsedClockTime() << " deltaT " << dt << " maxTe " << std::exp(returnReduce(hot, maxOp<scalar>()))/11604.5;
+                patchSums();
+                if (budget) hottest(1);
+            }
+            if (totalIter - before <= 5) dt = min(dtMax, 1.3*dt);
+        }
     }
     else for (label step = 0; step < nSteps && ok; step++) advance(step, cfl0);
     Info<< (ok ? "CONVERGED" : "FAILED") << " iterations " << totalIter << " time " << runTime.elapsedCpuTime() << " s" << endl;
     if (ex.name != "none") errors("ERROR_L2", false);
 
     // outward integrals over the mesh wedge: mass, x and r momentum, energy, b flux, magnetic pressure along x
-    assemble(false);
+    assemble(false); powerLine();
+    if (nShow)
+    {
+        std::sort(shown.begin(), shown.end(), [](const std::array<double, 12>& a, const std::array<double, 12>& b) { return a[0] > b[0]; });
+        for (label i = 0; i < min(nShow, label(shown.size())); i++) { Pout<< "DRIFTFACE x r sheet drift psiP psiN psiL psiR psiA psiB nB/nA"; for (int k = 1; k < 12; k++) Pout<< " " << shown[i][k]; Pout<< endl; }
+    }
     for (Bc& b : bcs) { for (double& q : b.sum) reduce(q, sumOp<scalar>()); Info<< "PATCH " << b.name; for (double q : b.sum) Info<< " " << q; Info<< endl; }
 
     if (sheathV > 0)        // collected electrons over the random flux, sheath voltage. Marked where the wall would have to emit
@@ -985,15 +1279,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
     }
     if (budget)
     {
-        assemble(false); std::vector<std::pair<double, label>> hot; for (label c = 0; c < nC; c++) hot.push_back({-W[c][LTE], c}); std::sort(hot.begin(), hot.end());
-        for (label i = 0; i < min(label(4), nC); i++)
-        {
-            const label c = hot[i].second; const char* name[] = {"ionFlow", "drift", "joule", "conduction", "exchange", "ionFlow", "drift", "pe", "resistive"};
-            Pout<< "BUDGET x " << xc[c] << " r " << rc[c] << " rho " << std::exp(W[c][LR]) << " Te/eV " << std::exp(W[c][LTE])/11604.5 << " Ti/eV " << std::exp(W[c][LTI])/11604.5 << " psi " << W[c][IB]*sqr(R1(rc[c])) << " | dlnTe/dt 1/s:";
-            for (label k = 0; k < 5; k++) Pout<< " " << name[k] << " " << -(m.g - 1)*bud[c][k]/(V[c]*std::exp(W[c][LR]));
-            Pout<< " | dlnb/dt:"; for (label k = 5; k < 9; k++) Pout<< " " << name[k] << " " << -bud[c][k]/(V[c]*W[c][IB]);
-            Pout<< endl;
-        }
+        hottest(4); std::vector<std::pair<double, label>> hot; for (label c = 0; c < nC; c++) hot.push_back({0, c});
         for (auto& q : hot) q.first = W[q.second][LTI]; std::sort(hot.begin(), hot.end());
         for (label i = 0; i < min(label(3), nC); i++)
         {

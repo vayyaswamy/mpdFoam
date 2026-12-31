@@ -26,7 +26,7 @@
 namespace mpd
 {
 enum { NV = 6, LR = 0, LTI = 3, IB = 4, LTE = 5 };
-struct Gas { double g, Ri, Re, mu0, eta0, Teta, kappa, kappaE, qm, mr, hall, hallPe; bool twoT, braginskii, exchange, fluidE, ionE; const Ionization* ion = nullptr; bool viscous = false; double mu = 0, mmsB = 1; };      // mmsB: factor on b in the manufactured state mms2   // mr = m_e/m_i, hall: factor on the electron drift, 1 for the real one
+struct Gas { double g, Ri, Re, mu0, eta0, Teta, kappa, kappaE, qm, mr, hall, hallPe; bool twoT, braginskii, exchange, fluidE, ionE; const Ionization* ion = nullptr; bool viscous = false; double mu = 0, mmsB = 1, lnL0 = 0, lnCC = 0, lnEV = 0, anU = 0, anW = 0, anH = 0, anF = 1, trF = 0, held = 0, Theld = 1, above = 0, hallB = 1; };      // mmsB: factor on b in the manufactured state mms2   // mr = m_e/m_i, hall: factor on the electron drift, 1 for the real one
 
 // Electron state that depends on ionization: ln rhoE, entropy per heavy particle, mean charge for collisions, factors on ion transport
 template<class S> struct Electrons { S lne, s, zeff, fKi, fY; };
@@ -39,8 +39,38 @@ template<class S> inline Electrons<S> electrons(const Gas& m, const S& lr, const
 template<class S> inline S lnElectrons(const Gas& m, const S& lr, const S& lTe)
 { if (!m.ion) return lr; const double a = valueOf(lr), b = valueOf(lTe); return lr + lift((*m.ion)(a, b).lZ, lr, lTe, a, b); }
 
-template<class S> inline S resistivity(const Gas& m, const S& lT, const S& zeff)        // electron-ion collisions, sum n_k k^2/n_e = zeff
-{ using std::exp; if (m.Teta <= 0) return zeff*m.eta0; return zeff*exp(-1.5*(lT - std::log(m.Teta)))*m.eta0; }
+/* Coulomb logarithm of electrons and ions, NRL Plasma Formulary: 23 - ln(n^1/2 Z T^-3/2) below and 24 - ln(n^1/2/T) above about 10 Z^2 eV (n per
+   cm3, T in eV), joined by adding the two inverse arguments squared. It levels off at 2 in cold dense plasma, where the formula fails. */
+template<class S> inline S coulombLog(const Gas& m, const S& lT, const S& zeff, const S& lne)
+{
+    using std::exp; using std::log;      // lnCC: ln of electrons per cm3 for rhoE = 1, lnEV: ln of K per eV
+    const S h = (lne + m.lnCC)*0.5, t = lT - m.lnEV, y = t*1.5 - h - log(zeff) + 23.0, z = t - h + 24.0;
+    const S L = log(exp(y*(-2.0)) + exp(z*(-2.0)))*(-0.5); return log(exp(L*2.0) + std::exp(4.0))*0.5;
+}
+// Electron-ion collisions, sum n_k k^2/n_e = zeff. lnL0 > 0: eta0 holds for this Coulomb logarithm and is scaled to the local one
+template<class S> inline S resistivity(const Gas& m, const S& lT, const S& zeff, const S& lne)
+{
+    using std::exp; if (m.Teta <= 0) return zeff*m.eta0; S q = zeff*exp(-1.5*(lT - std::log(m.Teta)))*m.eta0;
+    if (m.held > 0) q = q*exp((lT - std::log(m.Theld))*(1.5*m.held));      // numerical experiment: the resistivity loses its dependence on Te (held = 1) and keeps the value at Theld
+    return m.lnL0 > 0 ? S(q*coulombLog(m, lT, zeff, lne)*(1/m.lnL0)) : q;
+}
+/* Resistivity with the part due to current-driven waves, Choueiri, Phys. Plasmas 6, 2290 (1999), Eq. 136, in place of eta for the current only.
+   It sets in when the electron drift j/(e n_e) exceeds anU ion thermal speeds (2 k Ti/m_i)^1/2, over a width anW. The polynomial was fitted for
+   Hall parameters up to about 11 and Ti/Te from 0.1 to 6, and is held at the edge of that range (anH, 0.1, 6) outside it. j2: square of j.
+   anF: factor on this part, for continuation. All of the heat goes to the electrons.
+   trF: 1 for Braginskii's coefficient of the resistivity across the field, 0.51 without and 1 with strong magnetization (Z = 1). eta itself stands for the
+   collision time, m_e/(e^2 n_e tau_e), which is the limit of strong magnetization. */
+template<class S> inline S withWaves(const Gas& m, const S& eta, const S& lne, const S& lTi, const S& lTe, const S& B, const S& j2)
+{
+    using std::exp; using std::sqrt; S base = eta;
+    if (m.trF > 0) { const S h = B*exp(-1.0*lne)/(eta*m.qm), h2 = h*h; base = eta*(1.0 - (h2*6.416 + 1.837)/(h2*h2 + h2*14.79 + 3.7703)*m.trF); }
+    if (m.anU <= 0) return base;
+    const double lo = m.anU - 0.5*m.anW; const S q = j2*exp(-2.0*lne - lTi)*(1/(2*m.Ri*m.qm*m.qm)); if (valueOf(q) <= lo*lo) return base;
+    const S a = (sqrt(q) - lo)*(1/m.anW), on = valueOf(a) >= 1 ? S(1.0) : S(a*a*a*(a*(a*6.0 - 15.0) + 10.0));
+    S x = B*exp(-1.0*lne)/(eta*m.qm), t = exp(lTi - lTe); if (valueOf(x) < 0) x = x*(-1.0); if (valueOf(x) > m.anH) x = S(m.anH);
+    if (valueOf(t) < 0.1) t = S(0.1); if (valueOf(t) > 6) t = S(6.0);
+    return base + eta*(on*m.anF*(0.192 + 3.33e-2*x + 0.212*x*x - 8.27e-5*x*x*x + t*(1.23e-3 - 1.58e-2*x - 7.89e-3*x*x)));
+}
 
 template<class S> inline S pressureE(const Gas& m, const S W[NV]) { return exp(lnElectrons(m, W[LR], W[LTE]) + W[LTE])*m.Re; }
 template<class S> inline S pressure(const Gas& m, const S W[NV]) { return exp(W[LR] + W[LTI])*m.Ri + pressureE(m, W); }
@@ -89,12 +119,16 @@ template<class S> inline S recombinationLoss(const Gas& m, const S& lr, const S&
 }
 /* Voltage of that sheath, plasma above metal: (Re Te/qm) ln(Gs/Ge). It grows without bound as Ge goes to zero, so a wall that does not emit
    cannot return more current than the ions bring. Below Ge = 0.05 Gi the logarithm goes on as its tangent, for the iterations only:
-   weak tells whether that part was used. Above Gs the same law continues, a weaker limit than that of a real attracting sheath. */
+   weak tells whether that part was used. Above Gs the wall attracts electrons, and a collisionless sheath has no law of its own there. With
+   above = 0 the logarithm continues. above = 1 lets the voltage end at zero, so that nothing limits the current, and above < 0 adds the drop
+   |above| k Te (Ge/Gs - 1), a steep limit. The two bracket what a real attracting sheath can do. The change at Gs is smooth over ln = 0.1. */
 template<class S> inline S sheathVoltage(const Gas& m, const S& lr, const S& lTe, const S& Gi, const S& Gn, bool& weak)
 {
     using std::exp; using std::log; const S x = Gn/Gi + 1.0; weak = valueOf(x) < 0.05;
     const S l = weak ? S(x*20.0 + (std::log(0.05) - 1)) : S(log(x));
-    return exp(lTe)*(m.Re/m.qm)*(lr + lTe*0.5 + 0.5*std::log(m.Re/(2*M_PI*m.mr)) - log(Gi) - l);
+    S d = lr + lTe*0.5 + 0.5*std::log(m.Re/(2*M_PI*m.mr)) - log(Gi) - l;
+    if (m.above != 0) { using std::sqrt; const S n = (sqrt(d*d + 0.01) - d)*0.5; d = m.above > 0 ? S(d + n*m.above) : S(d + (exp(n) - 1.0)*m.above); }
+    return exp(lTe)*(m.Re/m.qm)*d;
 }
 template<class S> inline S exchangeHeat(const Gas& m, const S W[NV], const S& eta)      // electrons to ions, 3 (me/mi) n nu k (Te - Ti)
 { using std::exp; return m.exchange ? exp(2.0*lnElectrons(m, W[LR], W[LTE]))*eta*(exp(W[LTE]) - exp(W[LTI]))*(3*m.qm*m.qm*m.Re) : S(0.0); }
@@ -149,8 +183,9 @@ template<class S> inline void kineticFlux
          - F[0]*(uP[0]*uP[0] + uP[1]*uP[1] + uN[0]*uN[0] + uN[1]*uN[1])*0.25;
 }
 
-/* Flux carried by the electron drift. dpsi and dpe are the derivatives of psi and pe along tau, U the upwind state for the
-   drift, lrf (of rhoE) and bf the face values, r the mean radius of the face, r2 its mean square. bw = b w.n. Adds bw and -(d pe/d tau)/(e n r) to the b flux, with their Poynting flux. */
+/* Flux carried by the electron drift. dpsi is the derivative of psi along tau, dq = Re (Te d ln(ne)/d tau + d Te/d tau), the derivative of pe
+   over rhoE. In this form it adds up to zero around a cell of uniform Te whatever the density, as it must. U the upwind state for the
+   drift, lw (ln rhoE) the density in wn, so that exp(lw) wn is the current and as many electrons enter a cell as leave it, bf the face value, r the mean radius of the face, r2 its mean square. bw = b w.n. Adds bw and -(d pe/d tau)/(e n r) to the b flux, with their Poynting flux. */
 template<class S> inline S drift(const Gas& m, const S& dpsi, const S& lrf, double r)
 { return S(0.0) - dpsi*exp(-lrf)*(m.hall/(m.mu0*r*m.qm)); }
 /* Speed at which the drift carries b through a face. The drift depends on psi itself, and div(b w) = v.grad(b) + ... with
@@ -158,12 +193,12 @@ template<class S> inline S drift(const Gas& m, const S& dpsi, const S& lrf, doub
 inline double fieldSpeed(const Gas& m, double b, double r, double nx, double rho, double dv, bool planar)
 { return m.hall*b*(r*dv - (planar ? 0 : 2*nx/rho))/(m.mu0*m.qm); }
 template<class S> inline void driftFlux
-(const Gas& m, const S& wn, const S& dpe, const S U[NV], const S& lrf, const S& bf, double r, double r2, S F[NV], const S& bw)
+(const Gas& m, const S& wn, const S& dq, const S U[NV], const S& lw, const S& bf, double r, double r2, S F[NV], const S& bw)
 {
-    const S Fb = bw - dpe*exp(-lrf)*(m.hallPe*m.hall/(r*m.qm));
+    const S Fb = bw - dq*(m.hallPe*m.hall/(r*m.qm));
     F[4] = F[4] + Fb; if (!m.fluidE) F[3] = F[3] + Fb*bf*(r2/m.mu0);
-    if (!m.ionE) F[3] = F[3] + pressureE(m, U)*wn*(m.g/(m.g - 1));
-    F[5] = F[5] + exp(lnElectrons(m, U[LR], U[LTE]))*driftEntropy(m, U)*wn;
+    if (!m.ionE) F[3] = F[3] + exp(lw + U[LTE])*wn*(m.Re*m.g/(m.g - 1));
+    F[5] = F[5] + exp(lw)*driftEntropy(m, U)*wn;
 }
 }
 #endif

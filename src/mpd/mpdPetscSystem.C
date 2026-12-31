@@ -600,4 +600,98 @@ bool Foam::mpdLinear::petscSystem::solve(const scalarField& b, scalarField& x)
 }
 
 
+namespace
+{
+
+PetscErrorCode shellMult(Mat M, Vec x, Vec y)
+{
+    void* p;
+    PetscErrorCode ierr = MatShellGetContext(M, &p);
+    if (ierr) return ierr;
+    const PetscScalar* xp;
+    PetscScalar* yp;
+    ierr = VecGetArrayRead(x, &xp);
+    if (ierr) return ierr;
+    ierr = VecGetArray(y, &yp);
+    if (ierr) return ierr;
+    (*static_cast<const std::function<void(const Foam::scalar*, Foam::scalar*)>*>(p))(xp, yp);
+    ierr = VecRestoreArray(y, &yp);
+    if (ierr) return ierr;
+    return VecRestoreArrayRead(x, &xp);
+}
+
+} // End anonymous namespace
+
+
+bool Foam::mpdLinear::petscSystem::solveMatrixFree
+(
+    const std::function<void(const scalar*, scalar*)>& product,
+    const scalarField& b,
+    scalarField& x,
+    const scalar relTol,
+    const label maxIter
+)
+{
+    noFpeTrap guard;
+
+    {
+        PetscScalar* bp;
+        petscCheck(VecGetArray(b_, &bp), "VecGetArray");
+        for (label i = 0; i < nLocal_; i++) bp[i] = b[i];
+        petscCheck(VecRestoreArray(b_, &bp), "VecRestoreArray");
+    }
+
+    Mat J;
+    petscCheck
+    (
+        MatCreateShell
+        (
+            PETSC_COMM_WORLD, nLocal_, nLocal_, nGlobal_, nGlobal_,
+            const_cast<void*>(static_cast<const void*>(&product)), &J
+        ),
+        "MatCreateShell"
+    );
+    petscCheck
+    (
+        MatShellSetOperation(J, MATOP_MULT, (void(*)(void))shellMult),
+        "MatShellSetOperation"
+    );
+
+    petscCheck(KSPSetType(ksp_, KSPGMRES), "KSPSetType");
+    petscCheck(KSPSetPCSide(ksp_, PC_RIGHT), "KSPSetPCSide");
+    petscCheck(KSPGMRESSetRestart(ksp_, maxIter), "KSPGMRESSetRestart");
+    petscCheck(KSPSetTolerances(ksp_, relTol, 1e-50, 1e10, maxIter), "KSPSetTolerances");
+    petscCheck(KSPSetOperators(ksp_, J, base_), "KSPSetOperators");
+    petscCheck(KSPSetReusePreconditioner(ksp_, PETSC_FALSE), "KSPSetReusePreconditioner");
+    petscCheck(KSPSetInitialGuessNonzero(ksp_, PETSC_FALSE), "KSPSetInitialGuessNonzero");
+    petscCheck(VecNorm(b_, NORM_2, &initialResidual_), "VecNorm");
+    petscCheck(VecSet(x_, 0.0), "VecSet");
+    petscCheck(KSPSolve(ksp_, b_, x_), "KSPSolve");
+    operatorChanged_ = false;
+    nSolves_++;
+
+    PetscInt its = 0;
+    KSPConvergedReason reason;
+    PetscReal rn = 0;
+    KSPGetIterationNumber(ksp_, &its);
+    KSPGetConvergedReason(ksp_, &reason);
+    KSPGetResidualNorm(ksp_, &rn);
+    nIterations_ = its;
+    reason_ = label(reason);
+    residual_ = rn;
+
+    {
+        const PetscScalar* xp;
+        petscCheck(VecGetArrayRead(x_, &xp), "VecGetArrayRead");
+        for (label i = 0; i < nLocal_; i++) x[i] = xp[i];
+        petscCheck(VecRestoreArrayRead(x_, &xp), "VecRestoreArrayRead");
+    }
+    petscCheck(MatDestroy(&J), "MatDestroy");
+
+    return
+        std::isfinite(residual_) && residual_ < initialResidual_
+     && (reason > 0 || reason == KSP_DIVERGED_ITS);
+}
+
+
 // ************************************************************************* //
