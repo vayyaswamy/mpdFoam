@@ -106,6 +106,7 @@ anomalous resistivity and the order of the fluxes are raised. Where a stage stal
 | `onset` | the same with the full model, through the steep increase of the voltage |
 | `villani` | long straight thruster of Villani with measured current lines, 15 kA |
 | `flared` | Princeton flared-anode thruster, 15 to 30 kA |
+| `narrow_anode`, `wide_anode`, `long_cathode`, `thick_lip` | `onset` with one electrode dimension changed, 12 to 27 kA |
 
 Expected results, for the plasma voltage without the cathode fall and the leads:
 

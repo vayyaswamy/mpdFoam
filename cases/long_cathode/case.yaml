@@ -1,0 +1,27 @@
+# The thruster of the example onset with a cathode length of 20 cm instead of 10 cm. Full model, 6 g/s.
+# The paper used the finer mesh of --refine 1.5.
+geometry:
+  cathode: {radius: 0.95cm, length: 20cm}
+  anode:
+    profile: [[5cm, 5.1cm], [5.95cm, 5.1cm]]
+    outerRadius: 9.3cm
+    conductingTo: 5.575cm
+  chamber: {radius: 6.4cm}
+  plume: {length: 30cm, radius: 15cm}
+  inlets:
+    - {from: 0.95cm, to: 1.5cm, share: 0.54}
+    - {from: 3.5cm, to: 4.1cm, share: 0.46}
+gas:
+  mdot: 6g/s
+  temperature: 0.06eV
+  electronTemperature: 0.6eV
+run:
+  current: 12kA
+  sweep: [12kA, 27kA]
+  model: full
+  np: 4
+mesh:
+  nx: [20, 8, 50, 26]
+  gx: [1, 0.25, 12, 1.5]
+  nr: [4, 2, 8, 2, 6, 6, 6, 12, 14]
+  gr: [1, 1, 1, 1, 0.25, 1, 4, 1, 2.4]
