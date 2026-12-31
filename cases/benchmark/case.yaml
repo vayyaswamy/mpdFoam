@@ -1,0 +1,28 @@
+# Princeton full-scale benchmark thruster with 6 g/s of argon and current on the anode lip only, as in the modified thruster of
+# Gallimore (Princeton thesis, 1992). Measured thrust: Choueiri and Ziemer, J. Propul. Power 17, 967 (2001).
+geometry:
+  cathode: {radius: 0.95cm, length: 10cm}
+  anode:
+    profile: [[5cm, 5.1cm], [5.95cm, 5.1cm]]
+    outerRadius: 9.3cm
+    conductingTo: 5.575cm
+  chamber: {radius: 6.4cm}
+  plume: {length: 30cm, radius: 15cm}
+  inlets:
+    - {from: 0.95cm, to: 1.5cm, share: 0.54}
+    - {from: 3.5cm, to: 4.1cm, share: 0.46}
+gas:
+  mdot: 6g/s
+  temperature: 0.06eV
+  electronTemperature: 0.6eV
+run:
+  current: 12kA
+  sweep: [9kA, 19kA]
+  model: standard
+  np: 4
+  start: start.csv.gz      # the steady state at 12 kA, since this case does not converge from a uniform flow
+mesh:
+  nx: [20, 8, 28, 50]
+  gx: [1, 0.25, 8, 2.4]
+  nr: [4, 2, 8, 2, 6, 6, 6, 12, 14]
+  gr: [1, 1, 1, 1, 0.25, 1, 4, 1, 2.4]

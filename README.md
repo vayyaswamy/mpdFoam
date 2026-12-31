@@ -55,9 +55,73 @@ export PETSC_DIR=/path/to/petsc     # and PETSC_ARCH for a PETSc that was not in
 
 This builds `libmpd.so` and `mpdFoam` in your OpenFOAM user folders. Set `MPI_INC` if `mpicc -show` does not list the folder with `mpi.h`.
 
-## Run
+## Set up and run a thruster
 
-`mpdFoam` reads the mesh and `constant/mpdProperties`, and writes `cells.csv` with one line per cell. The scripts write complete cases that serve as examples:
+A thruster is one file, `case.yaml`, with the electrodes, the inlets, the mass flow and the current, in the style of the case files of SOMAFOAM. `mpdcase.py` writes all
+OpenFOAM input files from it. It needs Python 3.8 or newer with numpy, scipy, matplotlib and yaml.
+
+```
+python3 mpdcase.py new mycase                  # a commented case.yaml to start from, or: new mycase --like flared
+python3 mpdcase.py check mycase/case.yaml      # draws the mesh with every boundary labeled, mycase/mesh.png
+python3 mpdcase.py setup mycase/case.yaml      # writes the input files of every stage, without running them
+python3 mpdcase.py run mycase/case.yaml        # sets up and runs: steady state, then the sweep in current if the file has one
+```
+
+    geometry:
+      cathode: {radius: 0.95cm, length: 10cm}
+      anode:
+        profile: [[0cm, 5cm], [20cm, 5cm]]   # inner surface as points [x, r], from where the anode starts to the exit plane
+        outerRadius: 7cm                     # of the downstream face
+        conductingTo: face                   # face, bore (insulated face), or the radius up to which the faces conduct
+      chamber: {radius: 6.4cm}               # only for an anode that starts downstream of the backplate
+      plume: {length: 40cm, radius: 15cm}    # end of the domain
+      inlets:                                # rings in the backplate, share: part of the mass flow
+        - {from: 0.95cm, to: 5cm, share: 1}
+    gas: {mdot: 6g/s, temperature: 0.06eV, electronTemperature: 0.6eV}
+    run:
+      current: 12kA
+      sweep: [8kA, 20kA]                     # optional
+      model: standard                        # or full: local Coulomb logarithm and anomalous resistivity
+      order: 1                               # or 2, with limiter: minmod, vanAlbada or vanLeer
+      np: 4
+      start: other/drift                     # optional: a stage folder or a state in a file, on any mesh, in place of the uniform flow
+    mesh: {cell: 3.5mm, lipCell: 1.2mm}      # or nx, gx, nr, gr: cells and expansion ratios of the blocks that check prints
+    foam: {hallForce: 0}                     # optional: any other entry of constant/mpdProperties
+
+Quantities take units (`m cm mm um`, `A kA`, `kg/s g/s mg/s`, `K eV`), and a bare number is in SI units. Lengths are measured from the backplate and the axis.
+Values can be changed without editing the file, for example `run mycase --current 15kA --mdot 3g/s --model full --refine 1.5 --np 8 --out fine`. `--start mycase/drift`
+begins from an earlier state on any mesh, which is often the way to a finer mesh.
+
+The full equations rarely converge from a uniform flow, so the steady state is reached in stages. The gas is cooled in steps without electron drift, then the drift, the
+anomalous resistivity and the order of the fluxes are raised. Where a stage stalls, other routes are tried. The results are written next to `case.yaml`:
+
+- `result.txt`: thrust, plasma voltage, specific impulse and efficiency, and the current at which the voltage starts to rise steeply;
+- `sweep.csv`: thrust, voltage and the division of the voltage at every current;
+- `result.png`: electron density, electron temperature, current lines and the curves of the sweep;
+- one folder per stage with the complete OpenFOAM case, its log and `cells.csv`.
+
+| Example in `cases` | Thruster |
+|---|---|
+| `benchmark` | Princeton full-scale benchmark thruster, standard model, 9 to 19 kA. Starts from a state that is supplied |
+| `onset` | the same with the full model, through the steep increase of the voltage |
+| `villani` | long straight thruster of Villani with measured current lines, 15 kA |
+| `flared` | Princeton flared-anode thruster, 15 to 30 kA |
+
+Expected results, for the plasma voltage without the cathode fall and the leads:
+
+| Example | Current | Thrust | Voltage | Steep increase of the voltage |
+|---|---|---|---|---|
+| `benchmark` | 12 kA | 30.4 N | 28.5 V | from about 17.3 kA |
+| `onset` | 12 kA | 30.5 N | 29.5 V | from about 21 kA on this mesh, 18.4 kA with `--refine 1.5` |
+| `villani` | 15 kA | 41.4 N | 28.6 V | no sweep |
+| `flared` | 15 kA | 39.0 N | 23.8 V | none up to 30 kA |
+
+The start of the steep increase varies by about 0.3 kA with the steps of the sweep.
+
+The tool covers a rod cathode, an anode with any inner profile r(x) and a flat downstream face, an optional chamber in front of the anode, and argon. For other geometries, use any
+OpenFOAM mesh of a 5 degree wedge and take `constant/mpdProperties` of one of these cases as the pattern.
+
+## Tests
 
 ```
 python3 tests/run_verify.py run/verify            # single-fluid tests with known solutions
@@ -65,16 +129,11 @@ python3 tests/run_two.py run/two                  # manufactured two-fluid solut
 python3 tests/run_balance.py run/two              # drift and electron pressure make no entropy or field of their own
 python3 tests/run_sheath.py run/two               # wall sheath and inlet against reference solutions
 python3 tests/run_parallel.py run/two             # same answer on 1 to 8 processes, after the two before
-python3 cases/benchmark/run_benchmark.py run/bench
+python3 tests/run_terms.py run/terms_waves waves  # closure terms: transverse, waves, waves_threshold, Coulomb_logarithm, exact
+python3 tests/run_benchmark.py run/bench          # benchmark thruster at 8 kA with second-order fluxes, about 21.4 N and 26.1 V
 ```
 
-## Example
-
-`cases/benchmark` sets up the Princeton full-scale benchmark thruster with 6 g/s of argon. By default it runs 8 kA with current only on the lip of the
-anode, as in the modified thruster of Gallimore (Princeton thesis, 1992), first without electron drift and then with it. A last
-step changes to second-order fluxes. All steps should report `CONVERGED`, and the last gives a thrust of about 21.4 N and a plasma voltage of about 26.1 V. It prints thrust and plasma
-voltage beside the thrust and voltage fits of Choueiri and Ziemer (2001), which hold from about 11 to 23 kA for the standard anode. The measured voltage
-includes the electrode falls and the leads, so it is not the plasma voltage.
+## Use in other applications
 
 To call the solver from your own application, link `libmpd` and use `mpd::solve(runTime, mesh)` from `mpdSolver.H`.
 
@@ -86,14 +145,16 @@ To call the solver from your own application, link `libmpd` and use `mpd::solve(
 - Options for numerical experiments, off by default and not meant as physical models: `hallForce` (factor on j x B/(e ne) in the field equation alone), `heldResistivity 1; heldTemperature <K>;`
   (collisional resistivity without its dependence on Te), `attractingSheath` (sheath above the random electron flux: 0 continues the logarithm, 1 has no voltage, a negative value adds a steep one).
   `continuation { maxStep ...; }` limits the growth of the step.
-- With second-order fluxes, steady states near a current sheet at the anode are often not found. First-order fluxes (`limiter firstOrder`) are more robust there.
+- Limiters for second-order fluxes: `vanLeer`, `minmod`, `vanAlbada`, `MC`, `superbee`, `venkatakrishnan` (threshold `limiterNoise`, default 0.01) and `smooth`. For the benchmark
+  thruster, the first three converge from 8 to about 15 kA in the standard model, and `minmod` and `vanAlbada` to about 17 kA in the full model. The others found no steady state at
+  12 kA. Near a current sheet at the anode, `limiter firstOrder` is more robust.
 - There is no turbulence model. `anomalousResistivity { threshold 1.5; width 0.3; maxHall 11; factor 1; }` adds the resistivity of current-driven waves of
   Choueiri, Phys. Plasmas 6, 2290 (1999), to the current and its heating. It is off by default.
 - The full electron drift needs fine cells where the field forms a sheet, which is the anode lip of a thruster. The `POWER` line shows the numerical parts of the
   voltage (`drift`, `driftSheet`, `upwinding`); if they are not small, refine there.
-- With second-order fluxes the benchmark thruster converges with current on the anode lip only, up to about 18 kA at 6 g/s. With the whole anode face conducting it
+- With the whole anode face conducting, the benchmark thruster
   converges with first-order fluxes only, and a flared anode needs an insulated downstream face.
-- `limiter smooth` does not converge on the 50-cell channel test.
+- `limiter smooth` does not converge on the 50-cell channel test, and `MC` and `superbee` do not converge on any mesh of it.
 - The sheath voltage follows a logarithmic law also where a wall collects more than the random electron flux, so the current is not strictly limited there.
 - Raising the current in steps can fail at the first step. The solver then goes on with the next current from the initial state.
 

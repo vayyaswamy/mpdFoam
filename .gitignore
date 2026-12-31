@@ -5,3 +5,6 @@ run/
 __pycache__/
 log.*
 *.dep
+cases/*/*
+!cases/*/case.yaml
+!cases/*/start.*

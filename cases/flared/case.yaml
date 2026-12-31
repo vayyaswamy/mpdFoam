@@ -1,0 +1,26 @@
+# Princeton full-scale thruster with a flared anode, 6 g/s of argon, half of it injected at the cathode (Gilland, Princeton thesis, 1988).
+# For outer injection, set the shares to 0 and 1 by leaving out the first inlet. The downstream face is insulated.
+geometry:
+  cathode: {radius: 0.95cm, length: 20cm}
+  anode:
+    profile: [[0cm, 3.2cm], [2.8807cm, 3.2cm], [11cm, 5cm], [22cm, 5cm]]
+    outerRadius: 9.4cm
+    conductingTo: bore
+  plume: {length: 44cm, radius: 17cm}
+  inlets:
+    - {from: 0.95cm, to: 1.4cm, share: 0.5}
+    - {from: 2.8cm, to: 3.2cm, share: 0.5}
+gas:
+  mdot: 6g/s
+  temperature: 0.06eV
+  electronTemperature: 0.6eV
+run:
+  current: 15kA
+  sweep: [15kA, 30kA]
+  model: full
+  np: 4
+mesh:
+  nx: [12, 32, 36, 8, 44]
+  gx: [1, 1, 1, 1, 2.4]
+  nr: [4, 3, 11, 3, 16, 14]
+  gr: [1, 1, 1, 1, 1, 2.4]

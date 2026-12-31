@@ -1,0 +1,2 @@
+Steady state at 12 kA of this case, from which mpdcase.py starts.
+// mdot 0.006 kg/s

@@ -1,0 +1,24 @@
+# Thruster of Villani (Princeton thesis, 1982) at 15 kA with 6 g/s of argon, whose current lines were measured. Compare the picture with
+# Sankaran, Princeton thesis (2005). The line enclosing 12.5 kA leans downstream by about 5.4 cm in the experiment. --options "hallForce 0;" removes most of the lean.
+geometry:
+  cathode: {radius: 0.95cm, length: 26.4cm}
+  anode:
+    profile: [[0cm, 5.1cm], [20cm, 5.1cm]]
+    outerRadius: 10.2cm
+    conductingTo: 5.61cm
+  plume: {length: 51cm, radius: 10.2cm}
+  inlets:
+    - {from: 0.95cm, to: 5.1cm, share: 1}
+gas:
+  mdot: 6g/s
+  temperature: 0.06eV
+  electronTemperature: 0.6eV
+run:
+  current: 15kA
+  model: full
+  np: 4
+mesh:
+  nx: [80, 26, 98]
+  gx: [1, 1, 1]
+  nr: [8, 32, 4, 36]
+  gr: [1, 1, 1, 1]

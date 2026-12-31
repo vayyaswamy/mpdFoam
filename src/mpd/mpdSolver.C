@@ -128,7 +128,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
     const bool numericSource = m.ion || dict.lookupOrDefault<Switch>("numericSource", dict.found("mmsField") || m.anU > 0 || m.lnL0 > 0 || m.trF > 0 || m.held > 0); if (numericSource && !m.ionE) FatalErrorInFunction << "numericSource needs energy separate" << exit(FatalError);
     double sheathV = dict.lookupOrDefault<scalar>("sheathVoltage", 0);     // factor on the sheath voltage in the field equation, 0: the plasma at a conducting wall is an equipotential
     double order = dict.lookupOrDefault<scalar>("reconstruction", 1);     // factor on the reconstruction, 0: first-order fluxes
-    const word limiter = dict.lookupOrDefault<word>("limiter", "none");   // none | vanLeer | smooth | firstOrder
+    const word limiter = dict.lookupOrDefault<word>("limiter", "none");   // none | vanLeer | smooth | minmod | MC | superbee | vanAlbada | venkatakrishnan | firstOrder
     double dt = dict.lookupOrDefault<scalar>("deltaT", 0), dtOld = 0;          // 0: steady
     const label nSteps = dt > 0 ? dict.lookup<label>("nSteps") : 1;
     const label maxIter = dict.lookupOrDefault<label>("maxIter", 200);
@@ -486,7 +486,19 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
             grad[c][2*k] = G[c][0]*a + G[c][1]*b; grad[c][2*k+1] = G[c][1]*a + G[c][2]*b;
         }
         swap(grad);
-        const bool smooth = limiter == "smooth";
+        const bool smooth = limiter == "smooth", other = limiter != "vanLeer" && limiter != "none" && limiter != "firstOrder" && !smooth;
+        const int kind = limiter == "minmod" ? 1 : limiter == "MC" ? 2 : limiter == "superbee" ? 3 : limiter == "vanAlbada" ? 4 : limiter == "venkatakrishnan" ? 5 : 0;
+        if (other && !kind) FatalErrorInFunction << "Unknown limiter " << limiter << exit(FatalError);
+        // Limited slope between the two cells from the slope D between them and U on the upwind side. venkatakrishnan: van Albada's mean with a threshold e,
+        // below which differences are not limited, so that small ones cannot switch the limiter on and off (limiterNoise times the scale of the unknown)
+        const double noise = dict.lookupOrDefault<scalar>("limiterNoise", 0.01);
+        auto limited = [kind](double D, double U, double e)
+        {
+            if (kind == 5) { const double e2 = e*e; return (D*(U*U + e2) + U*(D*D + e2))/(D*D + U*U + 2*e2); }
+            if (!(D*U > 0)) return 0.0;
+            const double sg = D > 0 ? 1 : -1, d = mag(D), u = mag(U);
+            return sg*(kind == 1 ? min(d, u) : kind == 2 ? min(min(2*d, 2*u), 0.5*(d + u)) : kind == 3 ? max(min(2*d, u), min(d, 2*u)) : d*u*(d + u)/(d*d + u*u));
+        };
         // van Leer's mean 2 D U/(D + U), 0 for slopes of opposite sign. Where one slope is less than limiterWidth times the other it falls to 0 with
         // a continuous derivative, elsewhere it is unchanged
         const double soft = dict.lookupOrDefault<scalar>("limiterWidth", 0.1);
@@ -514,6 +526,12 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
             // limiter smooth: the same bounds with rounded corners.
             if (smooth && kineticEnergy && (k == 1 || k == 2)) return D*U > 0 ? order*min(part, 0.5)*minSlope(D, U) : 0.0;
             if (smooth) return order*part*meanSlope(D, U);
+            if (other)
+            {
+                const double q = limited(D, U, noise*(k == 1 || k == 2 ? u0 : k == IB ? b0 : 1.0));
+                if (kineticEnergy && (k == 1 || k == 2)) return D*q > 0 ? order*min(part, 0.5)*(mag(q) < mag(D) ? q : D) : 0.0;
+                return order*part*q;
+            }
             if (kineticEnergy && (k == 1 || k == 2)) return D*U > 0 ? order*min(part, 0.5)*(mag(D) < mag(U) ? D : U) : 0.0;
             return D*U > 0 ? order*part*2*D*U/(D + U) : 0.0;
         };
@@ -528,6 +546,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
             const double ex_ = f.x - xc[c], es = sq(f.r) - sq(rc[c]); if (limiter == "none" || o < 0) return order*(gx*ex_ + gs*es);
             const double dx = xc[o]-xc[c], dS = sq(rc[o]) - sq(rc[c]), D = W[o][IB]*sqr(R1(rc[o])) - W[c][IB]*sqr(R1(rc[c])), U = 2*(gx*dx + gs*dS) - D, q = planar ? 1 : 1/f.r;
             if (smooth) return order*std::sqrt((ex_*ex_ + es*es*q*q)/(dx*dx + dS*dS*q*q))*meanSlope(D, U);
+            if (other) return order*std::sqrt((ex_*ex_ + es*es*q*q)/(dx*dx + dS*dS*q*q))*limited(D, U, noise*b0*L0*L0);
             return D*U > 0 ? order*std::sqrt((ex_*ex_ + es*es*q*q)/(dx*dx + dS*dS*q*q))*2*D*U/(D + U) : 0.0;
         };
         auto putG = [&](label row, label col, const double* v)       // col: global cell number

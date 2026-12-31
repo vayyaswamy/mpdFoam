@@ -108,7 +108,7 @@ patches {{ left {{ type massFlow; massFlux 1; T 0.1; psi {B0:.16g}; }} right {{ 
     M = u/np.sqrt(g*T); ld = re.findall(r'LOAD (\S+) (converged|failed)', l); it = [float(v) for v in re.findall(r'ITER \d+ res (\S+)', l)]
     return e, f'{info(l)}  M {M[0]:.2f} to {M.max():.2f}, exit {M[-1]:.2f}, E {E[n//2]:.4f}, last res {it[-1]:.1e}, loads ' + ' '.join(v + ('' if s == 'converged' else 'x') for v, s in ld)
 for tag, cont in (('direct', ''), ('ramp', 'continuation { first 0.1; step 0.1; minStep 1e-3; }')):
-    for lim in ('none', 'vanLeer', 'smooth', 'firstOrder'):
+    for lim in ('none', 'vanLeer', 'smooth', 'minmod', 'MC', 'superbee', 'vanAlbada', 'venkatakrishnan', 'firstOrder'):
         ns = (50, 100, 200, 400); R = pmap(lambda n: massflow(f'{tag}_{lim}', n, lim, cont), ns)
         table(f'[5] Channel, mass-flow inlet, {tag}, {lim}: nonuniformity of the invariants', ns, [q[0] for q in R], [q[1] for q in R], ('rho u', 'momentum', 'energy', 'E', '-'))
 print('VERIFY_DONE')
