@@ -106,7 +106,7 @@ anomalous resistivity and the order of the fluxes are raised. Where a stage stal
 | `onset` | the same with the full model and second-order fluxes, to the steep increase of the voltage |
 | `villani` | long straight thruster of Villani with measured current lines, 15 kA |
 | `flared` | Princeton flared-anode thruster, 15 to 30 kA |
-| `narrow_anode`, `wide_anode`, `long_cathode`, `thick_lip` | the thruster of `onset` with one electrode dimension changed, first-order fluxes, 12 to 27 kA |
+| `narrow_anode`, `wide_anode`, `long_cathode`, `thick_lip` | the thruster of `onset` with one electrode dimension changed, first-order fluxes, 12 or 10 to 27 kA |
 
 Expected results, for the plasma voltage without the cathode fall and the leads:
 
@@ -119,6 +119,7 @@ Expected results, for the plasma voltage without the cathode fall and the leads:
 | `narrow_anode` | 12 kA | 27.9 N | 25.9 V | from about 23.6 kA |
 | `wide_anode` | 12 kA | 33.4 N | 33.2 V | from about 17.2 kA |
 | `long_cathode` | 12 kA | 30.4 N | 27.9 V | from about 21.5 kA |
+| `thick_lip` | 10 kA | 23.2 N | 21.7 V | from about 23.2 kA |
 
 The start of the steep increase varies by about 0.3 kA with the steps of the sweep.
 
