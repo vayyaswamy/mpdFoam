@@ -134,7 +134,7 @@ python3 tests/run_two.py run/two                  # manufactured two-fluid solut
 python3 tests/run_balance.py run/two              # drift and electron pressure make no entropy or field of their own
 python3 tests/run_sheath.py run/two               # wall sheath and inlet against reference solutions
 python3 tests/run_parallel.py run/two             # same answer on 1 to 8 processes, after the two before
-python3 tests/run_terms.py run/terms_waves waves  # closure terms: transverse, waves, waves_threshold, waves_ionization, Coulomb_logarithm, exact
+python3 tests/run_terms.py run/terms_waves waves  # closure terms: transverse, waves, waves_threshold, waves_ionization, buneman, buneman_threshold, Coulomb_logarithm, exact
 python3 tests/run_benchmark.py run/bench          # benchmark thruster at 8 kA with second-order fluxes, about 21.4 N and 26.1 V
 ```
 
@@ -158,6 +158,9 @@ To call the solver from your own application, link `libmpd` and use `mpd::solve(
   Choueiri, Phys. Plasmas 6, 2290 (1999), to the current and its heating. It is off by default.
   The theory describes waves in an ionized plasma. With `ionizationRange (0.02 0.1);` in the same dictionary, the addition fades out between 0.1 and 0.02 free electrons per
   heavy particle. Without it, the waves also act on the cold gas behind an anode, which can keep a run from converging.
+- `bunemanResistivity { factor 0.5; threshold 1; width 0.5; }` adds a resistivity with the collision frequency `factor` (m_e/m_i)^1/3 times the electron plasma frequency where the electrons
+  drift faster than about `threshold` (k Te/m_e)^1/2, which the model of massless electrons allows in the thin plasma beside an anode near onset. It is off by default, needs SI units, and
+  changed the voltage of the benchmark thruster at the start of the steep increase by about 0.1 V. Continuation parameter `buneman`: raise it in steps from a converged state.
 - The full electron drift needs fine cells where the field forms a sheet, which is the anode lip of a thruster. The `POWER` line shows the numerical parts of the
   voltage (`drift`, `driftSheet`, `upwinding`); if they are not small, refine there.
 - With the whole anode face conducting, the benchmark thruster

@@ -26,7 +26,7 @@
 namespace mpd
 {
 enum { NV = 6, LR = 0, LTI = 3, IB = 4, LTE = 5 };
-struct Gas { double g, Ri, Re, mu0, eta0, Teta, kappa, kappaE, qm, mr, hall, hallPe; bool twoT, braginskii, exchange, fluidE, ionE; const Ionization* ion = nullptr; bool viscous = false; double mu = 0, mmsB = 1, lnL0 = 0, lnCC = 0, lnEV = 0, anU = 0, anW = 0, anH = 0, anF = 1, anZ0 = 0, anZ1 = 0, trF = 0, held = 0, Theld = 1, above = 0, hallB = 1; };      // mmsB: factor on b in the manufactured state mms2   // mr = m_e/m_i, hall: factor on the electron drift, 1 for the real one
+struct Gas { double g, Ri, Re, mu0, eta0, Teta, kappa, kappaE, qm, mr, hall, hallPe; bool twoT, braginskii, exchange, fluidE, ionE; const Ionization* ion = nullptr; bool viscous = false; double mu = 0, mmsB = 1, lnL0 = 0, buF = 0, buU = 1, buW = 0.5, lnCC = 0, lnEV = 0, anU = 0, anW = 0, anH = 0, anF = 1, anZ0 = 0, anZ1 = 0, trF = 0, held = 0, Theld = 1, above = 0, hallB = 1; };      // mmsB: factor on b in the manufactured state mms2   // mr = m_e/m_i, hall: factor on the electron drift, 1 for the real one
 
 // Electron state that depends on ionization: ln rhoE, entropy per heavy particle, mean charge for collisions, factors on ion transport
 template<class S> struct Electrons { S lne, s, zeff, fKi, fY; };
@@ -61,10 +61,19 @@ template<class S> inline S resistivity(const Gas& m, const S& lT, const S& zeff,
    anZ1 > 0 this part fades out between anZ1 and anZ0 free electrons per heavy particle (lZ: logarithm of that number).
    trF: 1 for Braginskii's coefficient of the resistivity across the field, 0.51 without and 1 with strong magnetization (Z = 1). eta itself stands for the
    collision time, m_e/(e^2 n_e tau_e), which is the limit of strong magnetization. */
+/* buF > 0: collisions of Buneman's instability, which a cold-electron model lacks, where the drift of the electrons reaches buU thermal speeds (k Te/m_e)^1/2,
+   over a width buW. Their frequency is buF (m_e/m_i)^1/3 times the electron plasma frequency. SI units. */
+template<class S> inline S buneman(const Gas& m, const S& lne, const S& lTe, const S& j2)
+{
+    using std::exp; using std::sqrt; const double lo = m.buU - 0.5*m.buW; const S q = j2*exp(-2.0*lne - lTe)*(m.mr/(m.Re*m.qm*m.qm)); if (valueOf(q) <= lo*lo) return S(0.0);
+    const S a = (sqrt(q) - lo)*(1/m.buW), on = valueOf(a) >= 1 ? S(1.0) : S(a*a*a*(a*(a*6.0 - 15.0) + 10.0));
+    return on*exp(-0.5*lne)*(m.buF*std::pow(m.mr, 5.0/6)/(m.qm*std::sqrt(8.8541878128e-12)));
+}
 template<class S> inline S withWaves(const Gas& m, const S& eta, const S& lne, const S& lTi, const S& lTe, const S& B, const S& j2, const S& lZ)
 {
     using std::exp; using std::sqrt; S base = eta;
     if (m.trF > 0) { const S h = B*exp(-1.0*lne)/(eta*m.qm), h2 = h*h; base = eta*(1.0 - (h2*6.416 + 1.837)/(h2*h2 + h2*14.79 + 3.7703)*m.trF); }
+    if (m.buF > 0) base = base + buneman(m, lne, lTe, j2);
     if (m.anU <= 0 || (m.anZ1 > 0 && valueOf(lZ) <= std::log(m.anZ0))) return base;
     const double lo = m.anU - 0.5*m.anW; const S q = j2*exp(-2.0*lne - lTi)*(1/(2*m.Ri*m.qm*m.qm)); if (valueOf(q) <= lo*lo) return base;
     const S a = (sqrt(q) - lo)*(1/m.anW), on = valueOf(a) >= 1 ? S(1.0) : S(a*a*a*(a*(a*6.0 - 15.0) + 10.0));

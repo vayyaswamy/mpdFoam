@@ -98,6 +98,11 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
     m.held = dict.lookupOrDefault<scalar>("heldResistivity", 0); if (m.held < 0 || m.held > 1 || (m.held > 0 && m.Teta <= 0)) FatalErrorInFunction << "heldResistivity is a factor from 0 to 1 and needs a resistivity that depends on temperature" << exit(FatalError);
     m.Theld = m.Teta > 0 ? dict.lookupOrDefault<scalar>("heldTemperature", m.Teta) : 1;
     m.trF = dict.lookupOrDefault<scalar>("transverseResistivity", 0); if (m.trF < 0 || m.trF > 1 || (m.trF > 0 && (m.qm <= 0 || !m.fluidE))) FatalErrorInFunction << "transverseResistivity is a factor from 0 to 1 and needs chargeToMass and energy other than total" << exit(FatalError);
+    if (dict.found("bunemanResistivity"))
+    {
+        const dictionary& d = dict.subDict("bunemanResistivity"); m.buF = d.lookupOrDefault<scalar>("factor", 0.5); m.buU = d.lookupOrDefault<scalar>("threshold", 1); m.buW = d.lookupOrDefault<scalar>("width", 0.5);
+        if (m.qm <= 0 || m.mr <= 0 || !m.fluidE || m.buF < 0 || m.buW <= 0 || m.buU <= 0.5*m.buW) FatalErrorInFunction << "bunemanResistivity needs chargeToMass, massRatio, energy other than total, factor >= 0, and threshold > width/2 > 0, in SI units" << exit(FatalError);
+    }
     if (dict.found("anomalousResistivity"))
     {
         const dictionary& d = dict.subDict("anomalousResistivity"); m.anU = d.lookupOrDefault<scalar>("threshold", 1.5); m.anW = d.lookupOrDefault<scalar>("width", 0.3); m.anH = d.lookupOrDefault<scalar>("maxHall", 11); m.anF = d.lookupOrDefault<scalar>("factor", 1);
@@ -126,7 +131,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
     const bool residualOnly = dict.lookupOrDefault<Switch>("residualOnly", false);
     const bool kineticEnergy = m.ionE && dict.lookupOrDefault<Switch>("consistentKineticEnergy", true);
     const bool heatRow = m.ionE && dict.lookupOrDefault<Switch>("ionHeatRow", true);      // solve the energy row minus the kinetic energy of the mass and momentum rows. Same steady state, but a step cannot turn an error of the velocity into ion heat
-    const bool numericSource = m.ion || dict.lookupOrDefault<Switch>("numericSource", dict.found("mmsField") || m.anU > 0 || m.lnL0 > 0 || m.trF > 0 || m.held > 0); if (numericSource && !m.ionE) FatalErrorInFunction << "numericSource needs energy separate" << exit(FatalError);
+    const bool numericSource = m.ion || dict.lookupOrDefault<Switch>("numericSource", dict.found("mmsField") || m.anU > 0 || m.lnL0 > 0 || m.trF > 0 || m.held > 0 || m.buF > 0); if (numericSource && !m.ionE) FatalErrorInFunction << "numericSource needs energy separate" << exit(FatalError);
     double sheathV = dict.lookupOrDefault<scalar>("sheathVoltage", 0);     // factor on the sheath voltage in the field equation, 0: the plasma at a conducting wall is an equipotential
     double order = dict.lookupOrDefault<scalar>("reconstruction", 1);     // factor on the reconstruction, 0: first-order fluxes
     const word limiter = dict.lookupOrDefault<word>("limiter", "none");   // none | vanLeer | smooth | minmod | MC | superbee | vanAlbada | venkatakrishnan | firstOrder
@@ -1196,8 +1201,8 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
         // Raise the current, or the strength of the electron drift, in converged steps with a secant predictor. A failed step is undone
         // and halved.
         const dictionary& cd = dict.subDict("continuation"); const word what = cd.lookupOrDefault<word>("parameter", "current");
-        if (what != "current" && what != "drift" && what != "reconstruction" && what != "sheathVoltage" && what != "waves" && what != "transverse" && what != "attractingSheath" && what != "heldResistivity" && what != "hallForce") FatalErrorInFunction << "continuation parameter is current, drift, reconstruction, sheathVoltage, waves, transverse, attractingSheath, heldResistivity or hallForce" << exit(FatalError);
-        double& p = what == "drift" ? m.hall : what == "reconstruction" ? order : what == "sheathVoltage" ? sheathV : what == "waves" ? m.anF : what == "transverse" ? m.trF : what == "attractingSheath" ? m.above : what == "heldResistivity" ? m.held : what == "hallForce" ? m.hallB : load; par = &p;
+        if (what != "current" && what != "drift" && what != "reconstruction" && what != "sheathVoltage" && what != "waves" && what != "transverse" && what != "attractingSheath" && what != "heldResistivity" && what != "hallForce" && what != "buneman") FatalErrorInFunction << "continuation parameter is current, drift, reconstruction, sheathVoltage, waves, transverse, attractingSheath, heldResistivity, hallForce or buneman" << exit(FatalError);
+        double& p = what == "drift" ? m.hall : what == "reconstruction" ? order : what == "sheathVoltage" ? sheathV : what == "waves" ? m.anF : what == "transverse" ? m.trF : what == "attractingSheath" ? m.above : what == "heldResistivity" ? m.held : what == "hallForce" ? m.hallB : what == "buneman" ? m.buF : load; par = &p;
         double dl = cd.lookup<scalar>("step"); const double dlMin = cd.lookup<scalar>("minStep"), dlMax = cd.lookupOrDefault<scalar>("maxStep", GREAT), cflNext = cd.lookupOrDefault<scalar>("CFL", 100);
         const double pEnd = cd.lookupOrDefault<scalar>("last", 1), up = pEnd < cd.lookup<scalar>("first") ? -1 : 1;      // last < first: the ramp goes down
         auto notYet = [&](double q) { return up*(pEnd - q) > 0; }; auto next = [&](double q) { return up > 0 ? min(pEnd, q + dl) : max(pEnd, q - dl); };
