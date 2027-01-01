@@ -103,19 +103,22 @@ anomalous resistivity and the order of the fluxes are raised. Where a stage stal
 | Example in `cases` | Thruster |
 |---|---|
 | `benchmark` | Princeton full-scale benchmark thruster, standard model, 9 to 19 kA. Starts from a state that is supplied |
-| `onset` | the same with the full model, through the steep increase of the voltage |
+| `onset` | the same with the full model and second-order fluxes, to the steep increase of the voltage |
 | `villani` | long straight thruster of Villani with measured current lines, 15 kA |
 | `flared` | Princeton flared-anode thruster, 15 to 30 kA |
-| `narrow_anode`, `wide_anode`, `long_cathode`, `thick_lip` | `onset` with one electrode dimension changed, 12 to 27 kA |
+| `narrow_anode`, `wide_anode`, `long_cathode`, `thick_lip` | the thruster of `onset` with one electrode dimension changed, first-order fluxes, 12 to 27 kA |
 
 Expected results, for the plasma voltage without the cathode fall and the leads:
 
 | Example | Current | Thrust | Voltage | Steep increase of the voltage |
 |---|---|---|---|---|
-| `benchmark` | 12 kA | 30.4 N | 28.5 V | from about 17.3 kA |
-| `onset` | 12 kA | 30.5 N | 29.5 V | from about 21 kA on this mesh, 18.4 kA with `--refine 1.5` |
-| `villani` | 15 kA | 41.4 N | 28.6 V | no sweep |
-| `flared` | 15 kA | 39.0 N | 23.8 V | none up to 30 kA |
+| `benchmark` | 12 kA | 30.4 N | 28.5 V | from about 17.0 kA |
+| `onset` | 12 kA | 30.9 N | 28.7 V | from about 15.6 kA, also with `--refine 1.5` and 2 |
+| `villani` | 15 kA | 41.6 N | 29.0 V | no sweep |
+| `flared` | 15 kA | 39.0 N | 24.2 V | none up to 30 kA with first-order fluxes |
+| `narrow_anode` | 12 kA | 27.9 N | 25.9 V | from about 23.6 kA |
+| `wide_anode` | 12 kA | 33.4 N | 33.2 V | from about 17.2 kA |
+| `long_cathode` | 12 kA | 30.4 N | 27.9 V | from about 21.5 kA |
 
 The start of the steep increase varies by about 0.3 kA with the steps of the sweep.
 
@@ -130,7 +133,7 @@ python3 tests/run_two.py run/two                  # manufactured two-fluid solut
 python3 tests/run_balance.py run/two              # drift and electron pressure make no entropy or field of their own
 python3 tests/run_sheath.py run/two               # wall sheath and inlet against reference solutions
 python3 tests/run_parallel.py run/two             # same answer on 1 to 8 processes, after the two before
-python3 tests/run_terms.py run/terms_waves waves  # closure terms: transverse, waves, waves_threshold, Coulomb_logarithm, exact
+python3 tests/run_terms.py run/terms_waves waves  # closure terms: transverse, waves, waves_threshold, waves_ionization, Coulomb_logarithm, exact
 python3 tests/run_benchmark.py run/bench          # benchmark thruster at 8 kA with second-order fluxes, about 21.4 N and 26.1 V
 ```
 
@@ -147,15 +150,18 @@ To call the solver from your own application, link `libmpd` and use `mpd::solve(
   (collisional resistivity without its dependence on Te), `attractingSheath` (sheath above the random electron flux: 0 continues the logarithm, 1 has no voltage, a negative value adds a steep one).
   `continuation { maxStep ...; }` limits the growth of the step.
 - Limiters for second-order fluxes: `vanLeer`, `minmod`, `vanAlbada`, `MC`, `superbee`, `venkatakrishnan` (threshold `limiterNoise`, default 0.01) and `smooth`. For the benchmark
-  thruster, the first three converge from 8 to about 15 kA in the standard model, and `minmod` and `vanAlbada` to about 17 kA in the full model. The others found no steady state at
-  12 kA. Near a current sheet at the anode, `limiter firstOrder` is more robust.
+  thruster, the first three converge from 8 to about 15 kA in the standard model, and `minmod` and `vanAlbada` in the full model to about 16 kA, shortly after the steep increase of the voltage has started. The others found no steady state at
+  12 kA. Near a current sheet at the anode, `limiter firstOrder` is more robust, but it delays the steep increase: on the standard mesh it starts at 20.9 kA
+  instead of 15.6 kA.
 - There is no turbulence model. `anomalousResistivity { threshold 1.5; width 0.3; maxHall 11; factor 1; }` adds the resistivity of current-driven waves of
   Choueiri, Phys. Plasmas 6, 2290 (1999), to the current and its heating. It is off by default.
+  The theory describes waves in an ionized plasma. With `ionizationRange (0.02 0.1);` in the same dictionary, the addition fades out between 0.1 and 0.02 free electrons per
+  heavy particle. Without it, the waves also act on the cold gas behind an anode, which can keep a run from converging.
 - The full electron drift needs fine cells where the field forms a sheet, which is the anode lip of a thruster. The `POWER` line shows the numerical parts of the
   voltage (`drift`, `driftSheet`, `upwinding`); if they are not small, refine there.
 - With the whole anode face conducting, the benchmark thruster
   converges with first-order fluxes only, and a flared anode needs an insulated downstream face.
-- `limiter smooth` does not converge on the 50-cell channel test, and `MC` and `superbee` do not converge on any mesh of it.
+- `limiter smooth` does not converge on the 50-cell channel test, and `MC` and `superbee` do not converge on any mesh of it. `minmod` stalls at a residual of 1.4e-9 on 400 cells.
 - The sheath voltage follows a logarithmic law also where a wall collects more than the random electron flux, so the current is not strictly limited there.
 - Raising the current in steps can fail at the first step. The solver then goes on with the next current from the initial state.
 

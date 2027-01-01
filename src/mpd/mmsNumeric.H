@@ -26,7 +26,7 @@ inline void mmsNumericSource(const Gas& m, double x0, double r0, double S[NV])
     auto flux = [&](double x, double r, int d, int row)         // d: 0 axial, 1 radial
     {
         const P p = at(x, r); const G g = gradAt(x, r); const double* W = p.W; const double u = W[1+d], B = r*W[IB], eta = resistivity(m, W[LTE], p.e.zeff, p.e.lne);
-        const double etaJ = withWaves(m, eta, p.e.lne, W[LTI], W[LTE], B, (g.psi[0]*g.psi[0] + g.psi[1]*g.psi[1])/(m.mu0*m.mu0*r*r));
+        const double etaJ = withWaves(m, eta, p.e.lne, W[LTI], W[LTE], B, (g.psi[0]*g.psi[0] + g.psi[1]*g.psi[1])/(m.mu0*m.mu0*r*r), p.e.lne - W[LR]);
         const double along[2] = {g.psi[1], -g.psi[0]}, alongPe[2] = {g.pe[1], -g.pe[0]}, w = -m.hall*along[d]/(m.mu0*r*p.ne*m.qm); double ki, ke; conductivity(m, p.e.lne, W[LTI], W[LTE], B, eta, p.e.fKi, p.e.fY, ki, ke);
         if (row == 0) return p.rho*u;
         double T[2][2] = {{0, 0}, {0, 0}}; if (m.viscous && row > 0 && row < 4) visc(x, r, T);
@@ -42,7 +42,7 @@ inline void mmsNumericSource(const Gas& m, double x0, double r0, double S[NV])
     S[3] -= Qei;
     auto qe = [&](double x, double r, int d) { const P q = at(x, r); double ki, ke; conductivity(m, q.e.lne, q.W[LTI], q.W[LTE], r*q.W[IB], resistivity(m, q.W[LTE], q.e.zeff, q.e.lne), q.e.fKi, q.e.fY, ki, ke); return -ke*gradAt(x, r).Te[d]; };
     const double divq = diff6([&](double a) { return qe(x0 + a, r0, 0); }, h) + diff6([&](double a) { return (r0 + a)*qe(x0, r0 + a, 1); }, h)/r0, j2 = (g.psi[0]*g.psi[0] + g.psi[1]*g.psi[1])/(m.mu0*m.mu0*r0*r0);
-    S[LTE] -= (withWaves(m, eta, p.e.lne, p.W[LTI], p.W[LTE], B, j2)*j2 - Qei - divq)/(m.Re*std::exp(p.W[LTE]));
+    S[LTE] -= (withWaves(m, eta, p.e.lne, p.W[LTI], p.W[LTE], B, j2, p.e.lne - p.W[LR])*j2 - Qei - divq)/(m.Re*std::exp(p.W[LTE]));
 }
 }
 #endif

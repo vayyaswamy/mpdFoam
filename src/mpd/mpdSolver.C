@@ -101,6 +101,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
     if (dict.found("anomalousResistivity"))
     {
         const dictionary& d = dict.subDict("anomalousResistivity"); m.anU = d.lookupOrDefault<scalar>("threshold", 1.5); m.anW = d.lookupOrDefault<scalar>("width", 0.3); m.anH = d.lookupOrDefault<scalar>("maxHall", 11); m.anF = d.lookupOrDefault<scalar>("factor", 1);
+        if (d.found("ionizationRange")) { const Pair<scalar> z = d.lookup<Pair<scalar>>("ionizationRange"); m.anZ0 = z.first(); m.anZ1 = z.second(); if (!(m.anZ0 > 0 && m.anZ1 > m.anZ0)) FatalErrorInFunction << "ionizationRange: two rising positive numbers" << exit(FatalError); }      // no waves below the first, all of them above the second
         if (m.qm <= 0 || !m.fluidE || m.anW <= 0 || m.anU <= 0.5*m.anW) FatalErrorInFunction << "anomalousResistivity needs chargeToMass, energy other than total, and threshold > width/2 > 0" << exit(FatalError);
     }
     Ionization ionization;
@@ -661,7 +662,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
                 const D2 bf = cP[4]*f.w + cN[4]*(1-f.w), lTe = cP[LTE]*f.w + cN[LTE]*(1-f.w), lTi = cP[LTI]*f.w + cN[LTI]*(1-f.w);
                 const Electrons<D2> qP = electrons(m, cP[LR], cP[LTE]), qN = electrons(m, cN[LR], cN[LTE]); auto mid = [&](const D2& a, const D2& b) { return D2(a*f.w + b*(1-f.w)); };
                 const D2 lrf = mid(qP.lne, qN.lne), eta = resistivity(m, lTe, mid(qP.zeff, qN.zeff), lrf);      // lrf: electrons
-                const double gn = f.nx*gx + f.nr*gs; const D2 etaJ = withWaves(m, eta, lrf, lTi, lTe, D2(bf*rf), D2((dpsi*dpsi + (gx*gx + gs*gs - gn*gn))*(1/sqr(m.mu0*rf))));     // for the current
+                const double gn = f.nx*gx + f.nr*gs; const D2 etaJ = withWaves(m, eta, lrf, lTi, lTe, D2(bf*rf), D2((dpsi*dpsi + (gx*gx + gs*gs - gn*gn))*(1/sqr(m.mu0*rf))), D2(lrf - mid(cP[LR], cN[LR])));     // for the current
                 F[4] = F[4] - etaJ*dpsi/(m.mu0*rf*rf); note(8, -etaJ.v*dpsi.v/(m.mu0*rf*rf), etaJ.v*dpsi.v/(m.mu0*rf*rf)); taken(P_RESISTIVE, -etaJ.v*dpsi.v/(m.mu0*rf*rf));
                 if (!m.fluidE) F[3] = F[3] - etaJ*bf*dpsi/(m.mu0*m.mu0);
                 D2 hP, hN;                                  // electron heating per unit area on the two sides
@@ -823,7 +824,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
                     const double dn = f.nx*dx + f.nr*ds(rc[P], f.r, f.r);
                     double gx, gs; gradPsi(P, gx, gs); const double dS = ds(rc[P], f.r, f.r), along = gx*(dx - f.nx*dn) + gs*(dS - f.nr*dn);
                     const D1 jump = psib - c[4]*(rP*rP), dpsi = (jump - along)/dn;
-                    const double gn = f.nx*gx + f.nr*gs; const D1 etaJ = withWaves(m, eta, qe_.lne, c[LTI], c[LTE], D1(bb*rf), D1((dpsi*dpsi + (gx*gx + gs*gs - gn*gn))*(1/sqr(m.mu0*rf))));
+                    const double gn = f.nx*gx + f.nr*gs; const D1 etaJ = withWaves(m, eta, qe_.lne, c[LTI], c[LTE], D1(bb*rf), D1((dpsi*dpsi + (gx*gx + gs*gs - gn*gn))*(1/sqr(m.mu0*rf))), D1(qe_.lne - c[LR]));
                     F[4] = F[4] - etaJ*dpsi/(m.mu0*rf*rf); resistive = -etaJ.v*dpsi.v/(m.mu0*rf*rf); if (!m.fluidE) F[3] = F[3] - etaJ*bb*dpsi/(m.mu0*m.mu0);
                     if (m.twoT || m.fluidE) heat = etaJ*dpsi*jump*(1/(m.mu0*m.mu0*rf*rf));
                 }
@@ -924,7 +925,7 @@ bool mpd::solve(Foam::Time& runTime, Foam::fvMesh& mesh)
             D1 heat;
             if (axisA[c] > 0)       // uniform current density inside the axis cell
             {
-                const D1 etaJ = withWaves(m, eta, qc.lne, w[LTI], w[LTE], D1(b*r), D1(b*b*(4/(m.mu0*m.mu0))));
+                const D1 etaJ = withWaves(m, eta, qc.lne, w[LTI], w[LTE], D1(b*r), D1(b*b*(4/(m.mu0*m.mu0))), D1(qc.lne - w[LR]));
                 D1 e = etaJ*b*(2*axisA[c]/m.mu0); double x[NV] = {0}, z[NV] = {0};
                 if (hall)           // E_x on the axis includes the electron pressure
                 {

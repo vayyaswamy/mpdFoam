@@ -29,7 +29,7 @@ ARGON = """ionization { potentials (15.760 27.630 40.735 59.58 74.84 91.29 124.4
 LIMITERS = ('vanLeer', 'vanAlbada', 'minmod', 'MC', 'superbee', 'venkatakrishnan', 'smooth')      # the first three converged for the benchmark thruster
 STANDARD = 'transverseResistivity 1; '                       # Braginskii's dependence of the resistivity on the magnetization
 LOCAL = 'coulombLogarithm { reference 7; } '                 # local Coulomb logarithm
-WAVES = 'anomalousResistivity { threshold 1.5; width 0.3; maxHall 11; } '      # Choueiri 1999
+WAVES = 'anomalousResistivity { threshold 1.5; width 0.3; maxHall 11; ionizationRange (0.02 0.1); } '      # Choueiri 1999, not in weakly ionized gas
 HEAD = 'FoamFile { version 2.0; format ascii; class dictionary; object %s; }\n'
 
 TEMPLATE = '''# Self-field MPD thruster with argon. Edit, then run:   python3 mpdcase.py run case.yaml

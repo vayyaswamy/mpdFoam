@@ -26,7 +26,7 @@
 namespace mpd
 {
 enum { NV = 6, LR = 0, LTI = 3, IB = 4, LTE = 5 };
-struct Gas { double g, Ri, Re, mu0, eta0, Teta, kappa, kappaE, qm, mr, hall, hallPe; bool twoT, braginskii, exchange, fluidE, ionE; const Ionization* ion = nullptr; bool viscous = false; double mu = 0, mmsB = 1, lnL0 = 0, lnCC = 0, lnEV = 0, anU = 0, anW = 0, anH = 0, anF = 1, trF = 0, held = 0, Theld = 1, above = 0, hallB = 1; };      // mmsB: factor on b in the manufactured state mms2   // mr = m_e/m_i, hall: factor on the electron drift, 1 for the real one
+struct Gas { double g, Ri, Re, mu0, eta0, Teta, kappa, kappaE, qm, mr, hall, hallPe; bool twoT, braginskii, exchange, fluidE, ionE; const Ionization* ion = nullptr; bool viscous = false; double mu = 0, mmsB = 1, lnL0 = 0, lnCC = 0, lnEV = 0, anU = 0, anW = 0, anH = 0, anF = 1, anZ0 = 0, anZ1 = 0, trF = 0, held = 0, Theld = 1, above = 0, hallB = 1; };      // mmsB: factor on b in the manufactured state mms2   // mr = m_e/m_i, hall: factor on the electron drift, 1 for the real one
 
 // Electron state that depends on ionization: ln rhoE, entropy per heavy particle, mean charge for collisions, factors on ion transport
 template<class S> struct Electrons { S lne, s, zeff, fKi, fY; };
@@ -57,19 +57,21 @@ template<class S> inline S resistivity(const Gas& m, const S& lT, const S& zeff,
 /* Resistivity with the part due to current-driven waves, Choueiri, Phys. Plasmas 6, 2290 (1999), Eq. 136, in place of eta for the current only.
    It sets in when the electron drift j/(e n_e) exceeds anU ion thermal speeds (2 k Ti/m_i)^1/2, over a width anW. The polynomial was fitted for
    Hall parameters up to about 11 and Ti/Te from 0.1 to 6, and is held at the edge of that range (anH, 0.1, 6) outside it. j2: square of j.
-   anF: factor on this part, for continuation. All of the heat goes to the electrons.
+   anF: factor on this part, for continuation. All of the heat goes to the electrons. The theory describes waves in an ionized plasma, so with
+   anZ1 > 0 this part fades out between anZ1 and anZ0 free electrons per heavy particle (lZ: logarithm of that number).
    trF: 1 for Braginskii's coefficient of the resistivity across the field, 0.51 without and 1 with strong magnetization (Z = 1). eta itself stands for the
    collision time, m_e/(e^2 n_e tau_e), which is the limit of strong magnetization. */
-template<class S> inline S withWaves(const Gas& m, const S& eta, const S& lne, const S& lTi, const S& lTe, const S& B, const S& j2)
+template<class S> inline S withWaves(const Gas& m, const S& eta, const S& lne, const S& lTi, const S& lTe, const S& B, const S& j2, const S& lZ)
 {
     using std::exp; using std::sqrt; S base = eta;
     if (m.trF > 0) { const S h = B*exp(-1.0*lne)/(eta*m.qm), h2 = h*h; base = eta*(1.0 - (h2*6.416 + 1.837)/(h2*h2 + h2*14.79 + 3.7703)*m.trF); }
-    if (m.anU <= 0) return base;
+    if (m.anU <= 0 || (m.anZ1 > 0 && valueOf(lZ) <= std::log(m.anZ0))) return base;
     const double lo = m.anU - 0.5*m.anW; const S q = j2*exp(-2.0*lne - lTi)*(1/(2*m.Ri*m.qm*m.qm)); if (valueOf(q) <= lo*lo) return base;
     const S a = (sqrt(q) - lo)*(1/m.anW), on = valueOf(a) >= 1 ? S(1.0) : S(a*a*a*(a*(a*6.0 - 15.0) + 10.0));
+    S few(1.0); if (m.anZ1 > 0 && valueOf(lZ) < std::log(m.anZ1)) { const S z = (lZ - std::log(m.anZ0))*(1/std::log(m.anZ1/m.anZ0)); few = z*z*z*(z*(z*6.0 - 15.0) + 10.0); }
     S x = B*exp(-1.0*lne)/(eta*m.qm), t = exp(lTi - lTe); if (valueOf(x) < 0) x = x*(-1.0); if (valueOf(x) > m.anH) x = S(m.anH);
     if (valueOf(t) < 0.1) t = S(0.1); if (valueOf(t) > 6) t = S(6.0);
-    return base + eta*(on*m.anF*(0.192 + 3.33e-2*x + 0.212*x*x - 8.27e-5*x*x*x + t*(1.23e-3 - 1.58e-2*x - 7.89e-3*x*x)));
+    return base + eta*(on*few*m.anF*(0.192 + 3.33e-2*x + 0.212*x*x - 8.27e-5*x*x*x + t*(1.23e-3 - 1.58e-2*x - 7.89e-3*x*x)));
 }
 
 template<class S> inline S pressureE(const Gas& m, const S W[NV]) { return exp(lnElectrons(m, W[LR], W[LTE]) + W[LTE])*m.Re; }
