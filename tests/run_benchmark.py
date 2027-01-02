@@ -8,15 +8,17 @@ xl, xe, lc, xt, rt = .05, .0595, .10, .30, .15      # lip begins, exit plane, en
 eV, kB, mAr, mu0 = 11604.5, 1.380649e-23, 6.6335e-26, 4e-7*np.pi; R = 2*kB/mAr; T0 = eV; Tw = 2500.
 t = np.tan(np.radians(2.5)); W = np.pi/t; H = 'FoamFile { version 2.0; format ascii; class dictionary; object %s; }\n'
 LIMIT = '1500'
-# ionization potentials and mean energies (eV) and weights of the terms, NIST Atomic Spectra Database. Ar V to Ar IX: terms below 48 eV
-ARGON = ' ionization { potentials (15.760 27.630 40.735 59.58 74.84 91.29 124.41 143.46); levels (((0 1)(11.577 8)(11.802 4)(13.096 24)(13.319 12)(14.019 48)(14.242 24)(14.509 24)(14.690 12)) ' \
-    '((0.059 6)(13.476 2)(16.420 20)(16.702 12)(17.177 6)(17.688 28)(18.016 6)(18.300 12)(18.438 10)) ((0.111 29)(1.737 6)(4.124 2)(14.214 6)(17.856 1)(17.964 10)(19.460 14)(20.066 1)(20.222 8)) ' \
-    '((0 4)(3.478 16)(14.671 24)(31.133 24)(35.568 40)) ' \
-    '((0.171 9)(2.021 5)(4.701 1)(10.428 5)(15.092 15)(17.578 9)(19.120 5)(23.748 3)(24.221 3)(27.020 9)(27.502 5)(27.839 15)(30.417 7)(31.262 3)(32.856 9)(34.532 5)(36.835 9)(37.355 3)(40.278 1)) ' \
-    '((0.182 6)(12.577 12)(16.432 10)(21.053 2)(22.703 6)(27.107 10)(32.260 10)(33.539 4)(36.463 6)(39.271 12)(39.641 20)(40.787 10)(42.440 2)(42.814 14)(46.576 4)(46.696 14)) ' \
-    '((0.000 1)(14.227 9)(21.167 3)(32.825 5)(33.682 9)(39.268 1)(40.191 15)(45.911 5)) ' \
-    '((0.000 2)(17.594 6)(41.249 10)) ' \
-    '((0.000 1)) ' \
+# ionization potentials, and mean energies (eV) and weights of the terms, NIST Atomic Spectra Database 5.12, from tools/nist_levels.py
+ARGON = ' ionization { potentials (15.760 27.630 40.735 59.58 74.84 91.29 124.41 143.46); levels (' \
+    '((0 1)(11.577 8)(11.802 4)(12.999 4)(13.084 12)(13.165 8)(13.295 8)(13.366 4)(13.859 4)(13.994 16)(13.997 8)(14.076 8)(14.084 12)(14.227 12)(14.252 4)(14.26 8)(14.492 4)(14.502 12)(14.527 8)(14.685 8)(14.7 4)(14.707 4)(14.743 5)(14.767 16)(14.818 12)(14.842 8)) ' \
+    '((0.059 6)(13.48 2)(16.425 20)(16.707 12)(17.182 6)(17.693 28)(18.021 6)(18.305 12)(18.443 10)(18.496 8)) ' \
+    '((0.068 9)(1.737 5)(4.124 1)(14.172 9)(17.856 3)(17.965 24)(19.458 15)(20.067 1)(20.231 21)) ' \
+    '((0 4)(2.625 10)(4.336 6)(14.646 12)(18.098 10)(20.671 6)(22.048 2)(22.508 28)(23.32 20)(25.766 18)(27.413 12)(27.687 6)(27.969 10)(29.61 10)(30.586 14)(31.16 12)(31.855 6)(33.197 10)(35.569 20)) ' \
+    '((0.171 9)(2.021 5)(4.701 1)(10.428 5)(15.092 15)(17.578 9)(19.12 5)(23.748 3)(24.221 3)(27.02 9)(27.502 5)(27.839 15)(30.417 7)(31.262 3)(32.856 9)(34.532 5)(36.835 9)(37.355 3)(40.278 1)) ' \
+    '((0.182 6)(12.577 12)(16.432 10)(21.053 2)(22.703 6)(27.107 10)(32.26 10)(33.539 4)(36.463 6)(39.271 12)(39.641 20)(40.787 10)(42.44 2)(42.814 14)(46.576 4)(46.696 14)) ' \
+    '((0 1)(14.227 9)(21.167 3)(32.825 5)(33.682 9)(39.268 1)(40.191 15)(45.911 5)) ' \
+    '((0 2)(17.594 6)(41.249 10)) ' \
+    '((0 1)) ' \
     '); }'
 
 FLUIDS = f'Ri {R/2:.10g}; Re {R/2:.10g}; chargeToMass {1.602177e-19/mAr:.8g}; massRatio {9.10938e-31/mAr:.8g}; twoTemperature true; braginskii true; ionViscosity true; sheathVoltage 1;' + ARGON
@@ -55,7 +57,7 @@ def write(d, k, J, md, inject, extra, start, procs, ionLoss, Tin, Tein, anode):
     p += ''.join(f' {n} {{ type outlet; psi 0; p 1; }}' for n in ('outPlane', 'outTop', 'outRight'))
     w('constant/mpdProperties', f"""gamma {5/3:.16g}; {FLUIDS} mu0 {mu0:.16g}; eta {1.03e-4*7}; Teta {eV}; kappa 0; {extra}
 reference {{ rho {rho0:.6g}; U 1e4; b {abs(psi)/rc**2/10:.6g}; L 0.05; }}
-initial {{ rho {rho0:.6g}; U ({u0:.6g} 0 0); T {T0:.6g}; psi {psi:.8g}; psiLength 0.12; {f'file "{start}"; fileHasTe true;' if start else ''} }}
+initial {{ rho {rho0:.6g}; U ({u0:.6g} 0 0); T {1.5*T0:.6g}; psi {psi:.8g}; psiLength 0.12; {f'file "{start}"; fileHasTe true;' if start else ''} }}
 patches {{{p} }}\n""")
 def case(run, name, k=1, J=12e3, md=6e-3, inject='uniform', extra='', start=None, procs=1, ionLoss=True, Tin=1., Tein=None, anode='full'):
     """Run one case. True if it converged, or if a ramp took at least one step. start: name of an earlier case on the same mesh. Tin, Tein: temperature of the injected gas and of its electrons, eV.

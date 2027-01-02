@@ -93,7 +93,7 @@ Values can be changed without editing the file, for example `run mycase --curren
 begins from an earlier state on any mesh, which is often the way to a finer mesh.
 
 The full equations rarely converge from a uniform flow, so the steady state is reached in stages. The gas is cooled in steps without electron drift, then the drift, the
-anomalous resistivity and the order of the fluxes are raised. Where a stage stalls, other routes are tried. The results are written next to `case.yaml`:
+anomalous resistivity and the order of the fluxes are raised. Where a stage stalls, other routes are tried, beginning with the full drift at once and damped steps. The results are written next to `case.yaml`:
 
 - `result.txt`: thrust, plasma voltage, specific impulse and efficiency, and the current at which the voltage starts to rise steeply;
 - `sweep.csv`: thrust, voltage and the division of the voltage at every current;
@@ -112,14 +112,14 @@ Expected results, for the plasma voltage without the cathode fall and the leads:
 
 | Example | Current | Thrust | Voltage | Steep increase of the voltage |
 |---|---|---|---|---|
-| `benchmark` | 12 kA | 30.4 N | 28.5 V | from about 17.0 kA |
-| `onset` | 12 kA | 30.9 N | 28.7 V | from about 15.6 kA, also with `--refine 1.5` and 2 |
+| `benchmark` | 12 kA | 30.4 N | 28.5 V | from about 17.5 kA |
+| `onset` | 12 kA | 30.9 N | 28.7 V | from about 15.7 kA, also with `--refine 1.5` and 2 |
 | `villani` | 15 kA | 41.6 N | 29.0 V | no sweep |
 | `flared` | 15 kA | 39.0 N | 24.2 V | none up to 30 kA with first-order fluxes |
-| `narrow_anode` | 12 kA | 27.9 N | 25.9 V | from about 23.6 kA |
-| `wide_anode` | 12 kA | 33.4 N | 33.2 V | from about 17.2 kA |
-| `long_cathode` | 12 kA | 30.4 N | 27.9 V | from about 21.5 kA |
-| `thick_lip` | 10 kA | 23.2 N | 21.7 V | from about 23.2 kA |
+| `narrow_anode` | 12 kA | 27.9 N | 25.9 V | from about 24.7 kA |
+| `wide_anode` | 12 kA | 33.4 N | 33.2 V | from about 17.3 kA |
+| `long_cathode` | 12 kA | 30.5 N | 27.9 V | from about 21.4 kA |
+| `thick_lip` | 10 kA | 23.2 N | 21.7 V | from about 23.6 kA |
 
 The start of the steep increase varies by about 0.3 kA with the steps of the sweep.
 
@@ -135,7 +135,7 @@ python3 tests/run_balance.py run/two              # drift and electron pressure 
 python3 tests/run_sheath.py run/two               # wall sheath and inlet against reference solutions
 python3 tests/run_parallel.py run/two             # same answer on 1 to 8 processes, after the two before
 python3 tests/run_terms.py run/terms_waves waves  # closure terms: transverse, waves, waves_threshold, waves_ionization, buneman, buneman_threshold, Coulomb_logarithm, exact
-python3 tests/run_benchmark.py run/bench          # benchmark thruster at 8 kA with second-order fluxes, about 21.4 N and 26.1 V
+python3 tests/run_benchmark.py run/bench          # benchmark thruster at 8 kA with second-order fluxes, about 21.4 N and 26.0 V
 ```
 
 ## Use in other applications
@@ -152,8 +152,8 @@ To call the solver from your own application, link `libmpd` and use `mpd::solve(
   `continuation { maxStep ...; }` limits the growth of the step.
 - Limiters for second-order fluxes: `vanLeer`, `minmod`, `vanAlbada`, `MC`, `superbee`, `venkatakrishnan` (threshold `limiterNoise`, default 0.01) and `smooth`. For the benchmark
   thruster, the first three converge from 8 to about 15 kA in the standard model, and `minmod` and `vanAlbada` in the full model to about 16 kA, shortly after the steep increase of the voltage has started. The others found no steady state at
-  12 kA. Near a current sheet at the anode, `limiter firstOrder` is more robust, but it delays the steep increase: on the standard mesh it starts at 20.9 kA
-  instead of 15.6 kA.
+  12 kA. Near a current sheet at the anode, `limiter firstOrder` is more robust, but it delays the steep increase: on the standard mesh it starts at 21.4 kA
+  instead of 15.7 kA.
 - There is no turbulence model. `anomalousResistivity { threshold 1.5; width 0.3; maxHall 11; factor 1; }` adds the resistivity of current-driven waves of
   Choueiri, Phys. Plasmas 6, 2290 (1999), to the current and its heating. It is off by default.
   The theory describes waves in an ionized plasma. With `ionizationRange (0.02 0.1);` in the same dictionary, the addition fades out between 0.1 and 0.02 free electrons per

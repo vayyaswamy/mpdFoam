@@ -15,17 +15,17 @@ import numpy as np
 
 EV, KB, M_AR, QE, ME, MU0 = 11604.5, 1.380649e-23, 6.6335e-26, 1.602177e-19, 9.10938e-31, 4e-7*np.pi
 HALF = np.tan(np.radians(2.5)); FULL = np.pi/HALF            # wedge of 5 degrees, and the factor from the wedge to the full circle
-# Ionization potentials and mean energies (eV) and weights of the terms of argon, NIST Atomic Spectra Database. Ar V to Ar IX: terms below 48 eV
+# Ionization potentials, and mean energies (eV) and weights g = sum of 2J+1 of the terms of argon, NIST Atomic Spectra Database 5.12, written by tools/nist_levels.py
 ARGON = """ionization { potentials (15.760 27.630 40.735 59.58 74.84 91.29 124.41 143.46); levels (
- ((0 1)(11.577 8)(11.802 4)(13.096 24)(13.319 12)(14.019 48)(14.242 24)(14.509 24)(14.690 12))
- ((0.059 6)(13.476 2)(16.420 20)(16.702 12)(17.177 6)(17.688 28)(18.016 6)(18.300 12)(18.438 10))
- ((0.111 29)(1.737 6)(4.124 2)(14.214 6)(17.856 1)(17.964 10)(19.460 14)(20.066 1)(20.222 8))
- ((0 4)(3.478 16)(14.671 24)(31.133 24)(35.568 40))
- ((0.171 9)(2.021 5)(4.701 1)(10.428 5)(15.092 15)(17.578 9)(19.120 5)(23.748 3)(24.221 3)(27.020 9)(27.502 5)(27.839 15)(30.417 7)(31.262 3)(32.856 9)(34.532 5)(36.835 9)(37.355 3)(40.278 1))
- ((0.182 6)(12.577 12)(16.432 10)(21.053 2)(22.703 6)(27.107 10)(32.260 10)(33.539 4)(36.463 6)(39.271 12)(39.641 20)(40.787 10)(42.440 2)(42.814 14)(46.576 4)(46.696 14))
- ((0.000 1)(14.227 9)(21.167 3)(32.825 5)(33.682 9)(39.268 1)(40.191 15)(45.911 5))
- ((0.000 2)(17.594 6)(41.249 10))
- ((0.000 1)) ); }"""
+ ((0 1)(11.577 8)(11.802 4)(12.999 4)(13.084 12)(13.165 8)(13.295 8)(13.366 4)(13.859 4)(13.994 16)(13.997 8)(14.076 8)(14.084 12)(14.227 12)(14.252 4)(14.26 8)(14.492 4)(14.502 12)(14.527 8)(14.685 8)(14.7 4)(14.707 4)(14.743 5)(14.767 16)(14.818 12)(14.842 8))
+ ((0.059 6)(13.48 2)(16.425 20)(16.707 12)(17.182 6)(17.693 28)(18.021 6)(18.305 12)(18.443 10)(18.496 8))
+ ((0.068 9)(1.737 5)(4.124 1)(14.172 9)(17.856 3)(17.965 24)(19.458 15)(20.067 1)(20.231 21))
+ ((0 4)(2.625 10)(4.336 6)(14.646 12)(18.098 10)(20.671 6)(22.048 2)(22.508 28)(23.32 20)(25.766 18)(27.413 12)(27.687 6)(27.969 10)(29.61 10)(30.586 14)(31.16 12)(31.855 6)(33.197 10)(35.569 20))
+ ((0.171 9)(2.021 5)(4.701 1)(10.428 5)(15.092 15)(17.578 9)(19.12 5)(23.748 3)(24.221 3)(27.02 9)(27.502 5)(27.839 15)(30.417 7)(31.262 3)(32.856 9)(34.532 5)(36.835 9)(37.355 3)(40.278 1))
+ ((0.182 6)(12.577 12)(16.432 10)(21.053 2)(22.703 6)(27.107 10)(32.26 10)(33.539 4)(36.463 6)(39.271 12)(39.641 20)(40.787 10)(42.44 2)(42.814 14)(46.576 4)(46.696 14))
+ ((0 1)(14.227 9)(21.167 3)(32.825 5)(33.682 9)(39.268 1)(40.191 15)(45.911 5))
+ ((0 2)(17.594 6)(41.249 10))
+ ((0 1)) ); }"""
 LIMITERS = ('vanLeer', 'vanAlbada', 'minmod', 'MC', 'superbee', 'venkatakrishnan', 'smooth')      # the first three converged for the benchmark thruster
 STANDARD = 'transverseResistivity 1; '                       # Braginskii's dependence of the resistivity on the magnetization
 LOCAL = 'coulombLogarithm { reference 7; } '                 # local Coulomb logarithm
@@ -191,7 +191,7 @@ eta {1.03e-4*7}; Teta {EV};      // resistivity across a strong field at 1 eV wi
 budget true; tolerance 1e-6; {extra}
 // mdot {self.md:.8g} kg/s
 reference {{ rho {rho0:.6g}; U 1e4; b {abs(psi)/self.rc**2/10:.6g}; L 0.05; }}
-initial {{ rho {rho0:.6g}; U ({u0:.6g} 0 0); T {EV:.6g}; psi {psi:.8g}; psiLength {.4*self.xt:.4g}; {f'file "{start}"; fileHasTe true;' if start else ''} }}
+initial {{ rho {rho0:.6g}; U ({u0:.6g} 0 0); T {1.5*EV:.6g}; psi {psi:.8g}; psiLength {.4*self.xt:.4g}; {f'file "{start}"; fileHasTe true;' if start else ''} }}
 patches
 {{
 """ + '\n'.join(p) + '\n}\n'
@@ -246,8 +246,8 @@ class Runner:
             prev = None
             for T in [v for v in (1., .5, .15) if v > c.T] + [c.T]:
                 n = f'gas_{T:g}eV'
-                for cfl in (5, .5):
-                    if self.step(f'no electron drift, gas at {T:g} eV' + (', small steps' if cfl < 5 else ''), n, c.J, T, first + base + f'driftFactor 0; maxIter 900; CFL {cfl}; ', prev and f'{self.out}/{prev}/start.txt'): break
+                for cfl in (5, .5, .05):
+                    if self.step(f'no electron drift, gas at {T:g} eV' + {5: '', .5: ', small steps', .05: ', very small steps'}[cfl], n, c.J, T, first + base + f'driftFactor 0; maxIter 900; CFL {cfl}; ', prev and f'{self.out}/{prev}/start.txt'): break
                 else: return
                 prev = n
             f = lambda n: f'{self.out}/{n}/start.txt'; go = lambda text, name, x, start, J=c.J, want=1.: self.step(text, name, J, c.T, first + x, start, want=want)
@@ -255,12 +255,13 @@ class Runner:
             wide, isFull = base + WAVES, c.model == 'full'       # the anomalous resistivity widens the current sheet at the anode lip, where the ramps stall
             waves = lambda n: not isFull or go('anomalous resistivity raised to its full value', 'waves', full + ramp('waves', 0., 1., .1, 1e-4), f(n))
             if go('electron drift raised to its full value', 'drift', base + ramp('drift', 0., 1., .05), f(prev)) and waves('drift'): prev = 'waves' if isFull else 'drift'
-            elif (go('second way: drift with the anomalous resistivity', 'drift_wide', wide + ramp('drift', 0., 1., .05), f(prev))
+            elif any(go('full drift at once, with damped steps' + t, 'drift_damped', NEWTON + base + f'maxIter 3000; CFL {cfl}; CFLmax {top:g}; patience {wait}; ', f('drift' if os.path.exists(f('drift')) else prev)) for t, cfl, top, wait in (('', 2, 1e3, 300), (', smaller steps', .3, 100, 600))) and waves('drift_damped'): prev = 'waves' if isFull else 'drift_damped'
+            elif (go('third way: drift with the anomalous resistivity', 'drift_wide', wide + ramp('drift', 0., 1., .05), f(prev))
                   and (isFull or go('anomalous resistivity removed', 'standard', wide + ramp('waves', 1., 0., .1, 1e-4), f('drift_wide'), want=0.))): prev = 'drift_wide' if isFull else 'standard'
-            elif (go('third way: drift with the resistivity of a strong field', 'drift_strong', strong + ramp('drift', 0., 1., .05), f(prev))
+            elif (go('fourth way: drift with the resistivity of a strong field', 'drift_strong', strong + ramp('drift', 0., 1., .05), f(prev))
                   and go('its dependence on the magnetization added', 'transverse', base + ramp('transverse', 0., 1., .1, 1e-4), f('drift_strong')) and waves('transverse')): prev = 'waves' if isFull else 'transverse'
             else:                                            # a lower current is easier, since the drift grows with it
-                if not go('fourth way: 60 % of the current, without drift', 'low', base + 'driftFactor 0; maxIter 900; CFL 1; ', f(prev), .6*c.J) or not go('drift at this current', 'low_drift', base + ramp('drift', 0., 1., .05), f('low'), .6*c.J): return
+                if not go('fifth way: 60 % of the current, without drift', 'low', base + 'driftFactor 0; maxIter 900; CFL 1; ', f(prev), .6*c.J) or not go('drift at this current', 'low_drift', base + ramp('drift', 0., 1., .05), f('low'), .6*c.J): return
                 if not go('current raised to its value', 'current', base + ramp('current', .6, 1., .01, 1e-4), f('low_drift')) or not waves('current'): return
                 prev = 'waves' if isFull else 'current'
         if c.order == 2:
